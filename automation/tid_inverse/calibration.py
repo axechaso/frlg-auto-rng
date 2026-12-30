@@ -31,10 +31,18 @@ def rank(candidate, target):
     return candidate.merit - bonus, error, -min(strength, default=0), candidate.timing.f2
 
 
-def coarse(row, target, model):
+def coarse(row, target, model, prior=()):
     """Isolate a whole-frame slip even if the current fine control is unmodelled."""
     t = row.timing
-    if abs(signed(row.actual - target)) < 4096 or t.begin or t.end or t.op != 32371:
+    if abs(signed(row.actual - target)) < 4096 or t.begin or t.end:
+        return
+    # After title alignment, require a previous near-target anchor at the
+    # same title, keyboard and nominal F1/F2. Only the two fine controls
+    # may differ. Never borrow a different player's or console's clock.
+    if t.op != 32371 and not any(
+            r.player == row.player and r.source != row.source
+            and r.timing.neutral() == t.neutral()
+            and abs(signed(r.actual-target)) <= 32 for r in prior):
         return
     options = []
     for x, n in product((-1, 0, 1), repeat=2):
@@ -84,7 +92,7 @@ def menu_trials(rows, target, model):
         return
     prev = rows[-2]
     corrected = (t.end and prev.timing == replace(t, end=0)
-                 and any(c.timing == t for c in coarse(prev, target, model)))
+                 and any(c.timing == t for c in coarse(prev, target, model, rows[:-2])))
     # Two moderate misses in a calibrated neighbourhood can also motivate a probe.
     repeated = prev.timing.neutral() == t.neutral() and 90 <= abs(signed(prev.actual-target)) <= 1024
     if not (corrected or repeated):

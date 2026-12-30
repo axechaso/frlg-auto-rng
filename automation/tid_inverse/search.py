@@ -305,7 +305,7 @@ def search(goal, player, history=(), *, limit=6, model=None):
         offer(c)
     if rows:
         if not player.reference:
-            for stream in (coarse(rows[-1],target,model), menu_trials(rows,target,model),
+            for stream in (coarse(rows[-1],target,model,rows[:-1]), menu_trials(rows,target,model),
                            boxes(rows,target), transfers(rows,target)):
                 for c in stream:
                     offer(c)

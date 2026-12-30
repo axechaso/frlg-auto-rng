@@ -71,6 +71,21 @@ class CardControls(unittest.TestCase):
                              for c in search(0, self.p, [foreign, *rows[1:]], limit=8)))
         self.assertFalse(list(transfers(rows+[self.row(self.t, 2, "conflict")], 0)))
 
+    def test_shifted_title_requires_its_own_card_anchor(self):
+        model = public_model()
+        t = replace(self.t, op=32363)
+        target = model.estimate(self.p, t).value
+        late = model.estimate(self.p, replace(t, f2=t.f2+1)).value
+        miss = self.row(replace(t, head="hold24"), late, "miss")
+        anchor = self.row(t, (target+7) % 65536, "near")
+        for prior in ([], [replace(anchor, timing=self.t)],
+                      [replace(anchor, player=Player("AC", "male"))],
+                      [replace(anchor, timing=replace(t, letter=91))],
+                      [replace(anchor, actual=(target+100) % 65536)]):
+            self.assertFalse(list(coarse(miss, target, model, prior)))
+        fixed = next(coarse(miss, target, model, [anchor]))
+        self.assertEqual(fixed.timing, replace(miss.timing, end=-4))
+
     def test_story_clock_isolated(self):
         for story in (-6, -3, 0, 3, 6):
             replace(self.t, story=story).validate(self.p)
