@@ -220,6 +220,57 @@ def _on_card(goal, player, rows, model, learned):
                 yield Candidate(alt, r.actual, 11 + min(5, abs(error)), "letter_probe", (r.source,))
 
 
+def _exit_probe(goal, player, rows, model, learned):
+    """Use one exit measurement to distinguish alternative shifts.
+
+    Restrict the trial to a stable card neighbourhood. If the target lies
+    in a minority of the observed shifts, retain the modal forecast. For
+    a tie report the unchanged card as a reference, never a chosen mode.
+    """
+    if player.reference:
+        return
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row.timing.neutral(), row.home].append(row)
+    for (base, home), group in groups.items():
+        anchors = [r for r in group if r.timing.tail == BASE and not r.timing.width
+                   and 0 < abs(signed(goal-r.actual)) <= 12]
+        if (not any(r.timing == base for r in anchors)
+                or len({r.timing.head for r in anchors}) < 2):
+            continue
+        for key in TAPS:
+            tested = [r for r in group if r.timing.tail == key]
+            if (len(tested) > 1
+                    or (player, position(base, "tail"), "tail", (key, 0), home) in learned
+                    or model.effect(base.f1,base.f2,"tail",key,0,allow_prior=False)[0] is not None):
+                continue
+            pool = model.pool.get(("tail", key, 0))
+            if not pool or len(pool) < 2 or sum(pool.values()) < 5:
+                continue
+            ordered = pool.most_common()
+            typical = ordered[0][0] if ordered[0][1] > ordered[1][1] else None
+            for r in anchors:
+                shift = signed(goal-r.actual)
+                if shift not in pool or shift == typical:
+                    continue
+                if len({s.actual for s in group if s.timing == r.timing}) != 1:
+                    continue
+                estimate = r.actual if typical is None else (r.actual + typical) % 65536
+                trial = replace(r.timing, tail=key)
+                if tested:
+                    # A single outlier far outside all sampled tap effects
+                    # does not measure this exit. Recheck it at most once.
+                    if (tested[0].timing == trial and abs(signed(tested[0].actual-r.actual)) >= 4096
+                            and sum(s.timing == trial for s in rows) == 1):
+                        yield Candidate(trial, estimate, 7, "exit_clock_recheck",
+                                        (r.source, tested[0].source, shift, typical, tuple(ordered)))
+                    continue
+                confidence = pool[shift] / sum(pool.values())
+                yield Candidate(replace(r.timing, tail=key), estimate,
+                                9 - 6 * confidence, "exit_support_probe",
+                                (r.source, shift, typical, tuple(ordered)))
+
+
 def _rectangles(goal, player, rows):
     """Complete a missing S/H pair using three independent clean positions."""
     groups = defaultdict(lambda: defaultdict(list))
@@ -436,7 +487,7 @@ def _title_alignment(goal, player, rows, model):
         return
     for row in reversed(rows):
         t = row.timing
-        if (t.op != 32371 or t.begin or t.end or t.story or t.extra
+        if (t.op != 32371 or t.begin or t.end or t.story
                 or t != t.neutral() or abs(signed(row.actual-goal)) <= 250):
             continue
         if any(r.timing == t and abs(signed(r.actual-goal)) <= 32 for r in rows):
@@ -445,7 +496,14 @@ def _title_alignment(goal, player, rows, model):
             nominal = model.estimate(player, t)
         except (KeyError, ValueError):
             continue
-        if abs(signed(nominal.value-goal)) > 12 or any(_neighbor(goal,player,row,model)):
+        # An extra page turn can mimic the size of an adjacent-frame
+        # miss. For an exact neutral forecast keep the entire keyboard
+        # path intact and probe the other title clock once. Neither the
+        # card nor the estimate identifies which edge moved.
+        if t.extra:
+            if nominal.value != goal:
+                continue
+        elif abs(signed(nominal.value-goal)) > 12 or any(_neighbor(goal,player,row,model)):
             continue
         yield Candidate(replace(t,op=32363), nominal.value, 8,
                         "title_alignment_probe", (row.source,))
@@ -464,7 +522,8 @@ def search(goal, player, history=(), *, limit=6, model=None):
     candidates = {}
 
     def offer(c):
-        if c.timing in seen and c.origin not in ("previous_card", "repeat_for_alignment", "menu_clock_recheck"):
+        if c.timing in seen and c.origin not in ("previous_card", "repeat_for_alignment",
+                                                "menu_clock_recheck", "exit_clock_recheck"):
             return
         previous = candidates.get(c.timing)
         if previous is None or rank(c,target) < rank(previous,target):
@@ -476,6 +535,8 @@ def search(goal, player, history=(), *, limit=6, model=None):
         offer(c)
     if rows:
         if not player.reference:
+            for c in _exit_probe(target, player, rows, model, learned):
+                offer(c)
             for stream in (coarse(rows[-1],target,model,rows[:-1]), menu_trials(rows,target,model),
                            boxes(rows,target), transfers(rows,target), corrected_siblings(rows,target,model),
                            _realign_title(target,player,rows,model), _neutral_title_probe(target,player,rows,model),

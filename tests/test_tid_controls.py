@@ -4,7 +4,7 @@ import unittest
 from automation.tid_inverse.calibration import boxes, coarse, corrected_siblings, menu_trials, transfers
 from automation.tid_inverse.model import public_model
 from automation.tid_inverse.plan import describe
-from automation.tid_inverse.search import (effect_table, search, _measured_probe, _controls,
+from automation.tid_inverse.search import (effect_table, search, _measured_probe, _controls, _exit_probe,
                                           _realign_title, _neutral_title_probe, _retry_neutral_clock, _on_card,
                                           _title_alignment)
 from automation.tid_inverse.timing import Player, Reading, Timing
@@ -220,6 +220,48 @@ class CardControls(unittest.TestCase):
         self.assertNotIn(tried.timing,[c.timing for c in opts if c.origin=="title_alignment_probe"])
         self.assertEqual(opts[0].timing,replace(tried.timing,head="22/START/4"))
         self.assertEqual(opts[0].predicted,38884)
+
+    def test_extra_page_exact_probe_is_clock_only_and_bounded(self):
+        p = Player("Kr8", "male")
+        t = Timing(2739, 337, 103, "short", extra=1)
+        model = public_model()
+        target = model.estimate(p, t).value
+        a = Reading(p, t, (target + 2061) % 65536, "card")
+        c, = _title_alignment(target, p, [a], model)
+        self.assertEqual(c.timing, replace(t, op=32363))
+        self.assertFalse(list(_title_alignment(target + 1, p, [a], model)))
+        b = replace(a, timing=c.timing, source="clock")
+        self.assertFalse(any(v.origin == "title_alignment_probe" and v.timing == b.timing
+                             for v in search(target, p, [a, b], limit=15)))
+        near = replace(a, actual=target - 1, source="near")
+        self.assertFalse(list(_title_alignment(target, p, [a, near], model)))
+
+    def test_exit_test_preserves_real_forecast_and_evidence(self):
+        from collections import Counter
+        from types import SimpleNamespace
+        pool = {("tail", "24/A/2", 0): Counter({9: 4, 2: 2, 10: 1})}
+        model = SimpleNamespace(pool=pool, effect=lambda *a, **k: (None, "unknown"))
+        first = self.row(self.t, 7, "base")
+        other = self.row(replace(self.t, head="24/A/2"), 65534, "head")
+        def options(*cards):
+            return list(_exit_probe(0, self.p, cards, model, {}))
+        self.assertFalse(options(first))
+        self.assertFalse(options(first,replace(other,home=1250)))
+        c, = options(first,other)
+        self.assertEqual(c.predicted, 7)
+        self.assertEqual(c.evidence[:3], ("head", 2, 9))
+        self.assertEqual(c.timing, replace(other.timing, tail="24/A/2"))
+        self.assertFalse(options(first,other,replace(other,actual=65533,source="conflict")))
+        self.assertFalse(options(first,other,replace(first,timing=c.timing,source="exit")))
+        far = replace(other, timing=c.timing, source="far", actual=23572)
+        recheck, = options(first, other, far)
+        self.assertEqual((recheck.timing, recheck.predicted), (c.timing, c.predicted))
+        self.assertEqual(recheck.origin, "exit_clock_recheck")
+        self.assertFalse(options(first, other, far, replace(far, source="second")))
+        pool["tail", "24/A/2", 0][2] = 4
+        tied, = options(first,other)
+        self.assertEqual(tied.predicted, other.actual)
+        self.assertIsNone(tied.evidence[2])
 
     def test_wraparound_and_identity(self):
         t = replace(self.full, story=-3, end=-4)

@@ -19,6 +19,19 @@ class Inverse(unittest.TestCase):
         self.t = Timing(2838, 434, 90)
         self.model = public_model()
 
+    def test_partner_title_seed_differences(self):
+        # Reference machine, male A. Hold the whole route fixed except for
+        # the title input. The reference draw offset is specific to that run.
+        for f1, f2, before, after_seed, after in (
+            (2902, 398, 44595, 0x2CCD, 44783),
+            (2948, 352, 52683, 0x2CCC, 52573),
+            (2942, 416, 2356, 0x2CCD, 2350),
+        ):
+            with self.subTest(f1=f1, f2=f2, seed=after_seed):
+                baseline = seed_delta(f1, 0x2CD5, "male", 1240)
+                delta = seed_delta(f1, after_seed, "male", 1240) - baseline
+                self.assertEqual((before + delta) % 65536, after)
+
     def test_numbers(self):
         for raw,value in (("0",0),("00015",15),("65535",65535),(9,9)):
             self.assertEqual(number(raw),value)
