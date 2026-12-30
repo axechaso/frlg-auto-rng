@@ -2,6 +2,8 @@
 from collections import Counter, defaultdict
 from dataclasses import replace
 from itertools import product
+from functools import lru_cache
+from .path_index import PathIndex
 
 from .calibration import Candidate, boxes, coarse, corrected_siblings, menu_trials, rank, transfers
 from .model import EXTRA, public_model, seed_delta, tail_key
@@ -55,6 +57,94 @@ def bases(player, model):
                     penalty = ref.quality + (2 if adjustment > 0 else -2 if adjustment < 0 else 0)
                     for mode, delta in modes:
                         yield x, n, letter, mode, extra, (value + delta) % 65536, penalty
+
+
+@lru_cache(maxsize=2)
+def _paths(player, model):
+    return PathIndex(bases(player, model), player.seeds, keyboard(player).first, _static_effects(model))
+
+
+@lru_cache(maxsize=1)
+def _static_effects(model):
+    # Only observed actions belong in the table. Pooled suggestions and
+    # controls derived from the user's cards still go through _controls.
+    groups = []
+    for side, source, actions in (
+        ("head", model.head, [(k,0) for k in (*TAPS, *ENTRY_HOLDS)]),
+        ("tail", model.tail, [(k,0) for k in TAPS]+[(BASE,w) for w in (1,2,5,6,23)]),
+    ):
+        result = {}
+        for pos in {k[0] for k in source}:
+            x,n = (pos,0) if side == "head" else (pos[0], pos[1]-pos[0])
+            choices = [(BASE,0,0)]
+            for key,width in actions:
+                shift,_ = model.effect(x,n,side,key,width,allow_prior=False)
+                if shift is not None:
+                    choices.append((key,width,shift))
+            if len(choices)>1:
+                result[pos] = choices
+        groups.append(result)
+    return tuple(groups)
+
+
+def _initial(index, target, model, limit):
+    """Rank static paths before constructing Timing objects for the winners."""
+    heads,tails = _static_effects(model)
+    neutral = ((BASE,0,0),)
+    ordered = []
+    # Scan every path with an observed control. A large raw gap can still
+    # become an exact match. Their ordinal resolves equal ranks as before.
+    for d in range(-36,37):
+        raw = (target+d)&65535
+        for code in index.special.get(raw, ()):
+            row = index.unpack(code,raw)
+            x,n,letter,mode,extra,_,quality = row
+            cost = 12 + quality + (mode!="long")*2 + extra*1.25 + (letter!=index.first)*.25
+            left = heads.get(x,neutral)
+            right = tails.get(tail_key(x,n),neutral)
+            for a,_,dh in left:
+                for b,width,dt in right:
+                    delta = dh + dt
+                    residual = abs(signed(d+delta))
+                    if residual > abs(d):
+                        continue
+                    risk = 2*(a!=BASE) + 2*(b!=BASE or width!=0)
+                    merit = cost+risk+residual*3
+                    ordered.append(((merit-(5 if not residual else 0),residual,n,code),
+                                    row,a,b,width,delta,merit))
+    # Non-adjustable paths at distance d>0 cost at least 12+3*d.
+    # Check a complete ring before applying that bound, never part of a tie.
+    for distance in range(37):
+        for d in ((0,) if not distance else (-distance,distance)):
+            raw = (target+d)&65535
+            for code in index.buckets[raw] or ():
+                row = index.unpack(code,raw)
+                x,n,letter,mode,extra,_,quality = row
+                if x in heads or tail_key(x,n) in tails:
+                    continue
+                cost = 12+quality+(mode!="long")*2+extra*1.25+(letter!=index.first)*.25
+                merit = cost+3*distance
+                ordered.append(((merit-(5 if not distance else 0),distance,n,code),
+                                row,BASE,BASE,0,0,merit))
+        if len(ordered)>=limit:
+            ordered.sort(key=lambda r:r[0])
+            if ordered[limit-1][0][0] < 12+3*(distance+1):
+                break
+    ordered.sort(key=lambda r:r[0])
+    result = {}
+    for score,row,a,b,width,delta,merit in ordered:
+        if score[0]>=131:
+            break  # nearest_probe is now competitive, use exhaustive fallback
+        x,n,letter,mode,extra,raw,_ = row
+        t = Timing(x,n,letter,mode,extra,a,b,width)
+        contrast = a!=BASE or b!=BASE or width!=0
+        why = ("paired_public" if a!=BASE else "none",
+               "paired_public" if b!=BASE or width else "none")
+        result.setdefault(t, Candidate(t,(raw+delta)%65536,merit,
+                                     "table_contrast" if contrast else "table",(raw,delta,why)))
+        if len(result)==limit:
+            return list(result.values())
+    return None
 
 
 def coverage(player, model=None):
@@ -513,7 +603,7 @@ def _title_alignment(goal, player, rows, model):
                         "title_alignment_probe", (row.source,))
 
 
-def search(goal, player, history=(), *, limit=6, model=None):
+def search(goal, player, history=(), *, limit=6, model=None, indexed=True):
     target = number(goal)
     if not 1 <= limit <= 100:
         raise ValueError("invalid candidate count")
@@ -521,6 +611,14 @@ def search(goal, player, history=(), *, limit=6, model=None):
     rows = [r for r in history if r.player == player]
     if len({r.source for r in rows}) != len(rows):
         raise ValueError("duplicate card receipt")
+    table = _paths(player, model) if indexed and model is public_model() else None
+    if table and not rows:
+        initial = _initial(table, target, model, limit)
+        if initial is not None:
+            for c in initial:
+                c.timing.validate(player)
+            return initial
+        table = None
     seen = Counter(r.timing for r in rows)
     learned = effect_table(rows)
     candidates = {}
@@ -570,7 +668,10 @@ def search(goal, player, history=(), *, limit=6, model=None):
     # untested neutral prediction is available at a new pair of endpoints.
     stalled = (explore and len(tried) >= 2 and
                not any(not c.error(target) for c in candidates.values()))
-    for x, n, letter, mode, extra, raw, quality in bases(player, model):
+    static = _static_effects(model) if table else None
+    home = rows[-1].home if rows else 0
+    local = {(pos,side) for who,pos,side,_,h in learned if who==player and h==home}
+    for x, n, letter, mode, extra, raw, quality in (table.near(target) if table else bases(player, model)):
         distance = abs(signed(raw - target))
         if distance > 36:
             if len(closest) < limit or distance < closest[-1][0]:
@@ -587,8 +688,12 @@ def search(goal, player, history=(), *, limit=6, model=None):
         if stalled and not distance and (x, n) not in tried:
             offer(Candidate(t, raw, 7 + (cost-12)/2, "fresh_neutral_probe",
                             (len(rows), len(tried), quality)))
-        for opt, shift, risk, evidence in _controls(t, player, model, learned,
-                                                     rows[-1].home if rows else 0, False):
+        if (static and x not in static[0] and tail_key(x,n) not in static[1]
+                and not (local and ((position(t,"head"),"head") in local
+                                   or (position(t,"tail"),"tail") in local))):
+            offer(Candidate(t, raw, cost+distance*3, "table", (raw,0,("none","none"))))
+            continue
+        for opt, shift, risk, evidence in _controls(t, player, model, learned, home, False):
             value = (raw + shift) % 65536
             residual = abs(signed(value - target))
             if residual > distance and (opt != t):
@@ -598,6 +703,8 @@ def search(goal, player, history=(), *, limit=6, model=None):
     for delta, x, n, l, mode, extra, value, quality in closest:
         offer(Candidate(Timing(x, n, l, mode, extra), value, 20 + quality + delta*3, "nearest_probe"))
     result = sorted(candidates.values(), key=lambda c: rank(c, target))[:limit]
+    if table and (len(result) < limit or rank(result[-1],target)[0] >= 131):
+        return search(target, player, rows, limit=limit, model=model, indexed=False)
     if not result:
         raise ValueError("无新的可执行参数，保留现有记录")
     for c in result:

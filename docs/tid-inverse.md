@@ -1,5 +1,23 @@
 # 英文火红 TID 反查与校准
 
+### 批量查询
+
+同一 Python 进程调用 `search` 时，第一次查询会为当前身份和固定的公开模型建立反向索引，后续查询复用。索引按 16 位 TID 分桶，保留原始遍历顺序、入口、出口、首字、换页、标题方式和质量分。独立检查能用成对补按的格点，然后用未检查格点的最低可能代价决定何时停止扩展。保留最近两组索引，不向磁盘写身份或存档。外部传入的自定义模型仍走原遍历。
+
+历史卡片、两端校准量和相邻帧判断在每次查询时重新计算。索引只加速候选搜索。一个进程只查一个号码时，首次建表可能比遍历更慢。需要比对或只做一次查询时可传 `indexed=False`。按质量排序得到的第一项不一定是表内误差最小的项，较弱的借用数据需要另外验证。
+
+```python
+from automation.tid_inverse.timing import Player
+from automation.tid_inverse.search import search
+
+player = Player("A", "female")
+for tid in (0, 999, 65535):
+    results = search(tid, player, limit=3)
+    print(tid, [(c.predicted, c.error(tid), c.origin) for c in results])
+```
+
+可选的 [Rust 取名段计时](../tools/tid_clock/README.md) 接收已核验的单轮输入。索引和校准均无需串口、游戏插件或主机读数。
+
 ### 标题表与偏帧判断
 
 内置 [XORnado v1.0.1 的英文 Switch 标题 Seed 表](https://github.com/Xenon-Hacks/XORnado/tree/2676313a10a7c02af2e71bee87a5ba235e0803ee/seeds)，保留 [MIT 声明](../automation/tid_inverse/title_data/LICENSE)。离线查询 `python -m automation.tid_inverse.title_seeds firered 2CEE` 可列出该 Seed 的标题轮次、按键类型与设置。表中空项与 0000 分别处理，后期稀疏行和特殊 B 键不自动执行。当前实机采样锚点仅适用于 `ns1-fr-en` 的首轮 Mono / Help 路线，VB 1835 对应索引 110。使用其他设备时，候选中的 Seed 仅作初始假设，禁用这套偏帧推断。

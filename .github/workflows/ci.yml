@@ -49,6 +49,13 @@ jobs:
           rustc --edition=2024 --test -D warnings tools/tid_clock/main.rs -o "$env:RUNNER_TEMP/clock-tests.exe"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP/clock-tests.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc --edition=2024 --test -D warnings tools/tid_clock/batch.rs -o "$env:RUNNER_TEMP/batch-tests.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/batch-tests.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc --edition=2024 --crate-type=cdylib -C panic=abort -O -D warnings tools/tid_clock/batch.rs -o "$env:RUNNER_TEMP/tid_batch.dll"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Compile Python sources
         run: >-

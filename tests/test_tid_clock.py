@@ -9,9 +9,19 @@ import unittest
 from automation.tid_inverse.timing import Player, Timing
 from tools.tid_clock.compile_plan import compile_edges, packet, presses, verified_round
 from tools.tid_clock.score_trace import score
+from tools.tid_clock.native import UP, REST, probe_plan, name_block, Engine
 
 
 class ClockTests(unittest.TestCase):
+    def test_probe_is_only_dpad_up_and_release(self):
+        plan = probe_plan()
+        self.assertEqual(len(plan), 130)
+        self.assertEqual(REST, packet(None))
+        self.assertEqual([r for _,r in plan], [UP, REST]*65)
+        self.assertTrue(all(t1-t0==50000 for (t0,_),(t1,_) in zip(plan[2:],plan[3:])))
+        for n in (0,True,129):
+            with self.assertRaises(ValueError):
+                probe_plan(n)
     def setUp(self):
         self.p = Player("AC", "female")
         self.t = Timing(2819, 267, 90, "start", 1, op=32363)
@@ -87,6 +97,11 @@ class ClockTests(unittest.TestCase):
                 return verified_round(project)
 
             self.assertEqual(load(), (self.p, self.t))
+            naming = name_block(project)
+            full = compile_edges(self.p,self.t)
+            self.assertEqual(naming,[(at-full[114][0],pkt) for at,pkt in full[114:]])
+            with self.assertRaises(ValueError):
+                Engine.name(None, None, project, origin=1, entry_us=50000, gate=lambda:False)
             for d, k, value in ((plan, "tid_no_save_bootstrap", True), (req, "nx_model", 2),
                                 (trial["schedule"], "op", 32364), (trial, "gender", "male"),
                                 (trial["card_loop"], "rounds", 2), (trial, "seed", 0)):
