@@ -264,11 +264,16 @@ def _measured_probe(t, player, model, goal, value, quality):
             if not votes or (measured is None and (votes < 3 or votes*2 < count)):
                 continue
             opt = replace(t, **{side:tap})
-            if not exact_phase and (votes != count or votes < 5):
+            broad = not exact_phase and (votes != count or votes < 5)
+            # A weaker, unconditioned exit can serve as a secondary probe
+            # only for a single-cycle gap with a unique, repeated adjustment.
+            if broad and (abs(shift) != 1 or model.effect(t.f1,t.f2,side,tap)[0] != shift
+                          or votes < 3 or votes * 2 < count):
                 continue
             mixed = len(model.phase.get(pos, ())) > 1
             cost = 4 + quality + 3*(1-votes/count) + mixed + (measured is None) + (not exact_phase)
-            yield Candidate(opt, goal, cost, "measured_endpoint_probe",
+            yield Candidate(opt, goal, cost + 3*broad,
+                            "pooled_single_probe" if broad else "measured_endpoint_probe",
                             (value, shift, side, tap, votes, count, why, mixed, exact_phase))
 
 
@@ -320,6 +325,81 @@ def _realign_title(goal, player, rows, model):
                         "title_after_recovery_probe", (previous.source, last.source, gap, -8))
 
 
+def _neutral_title_probe(goal, player, rows, model):
+    """Test a new title without a tap before borrowing another tap's effect.
+
+    Only remove a supplement supported by repeated, unanimous controls.
+    The prospective estimate is for the neutral card, never the untried pair.
+    """
+    if not rows or player.reference:
+        return
+    row = rows[-1]
+    t = row.timing
+    if (not 10 <= abs(signed(row.actual-goal)) <= 32 or t.head != BASE
+            or t.tail == BASE or t.width):
+        return
+    counts = model.pool.get(("tail", t.tail, 0))
+    if not counts or len(counts) != 1 or sum(counts.values()) < 5:
+        return
+    removal, = counts
+    old, _ = model.effect(t.f1, t.f2, "tail", t.tail, 0)
+    if old != removal:
+        return
+    for mode, seed in player.seeds.items():
+        if mode == t.mode:
+            continue
+        try:
+            delta = (seed_delta(t.f1, seed, player.gender, player.k)
+                     - seed_delta(t.f1, player.seeds[t.mode], player.gender, player.k))
+        except ValueError:
+            continue
+        estimate = (row.actual + delta - removal) % 65536
+        gap = signed(goal-estimate)
+        if abs(gap) > 9 or abs(gap) >= abs(signed(goal-row.actual)):
+            continue
+        possible = []
+        for tap in TAPS:
+            pool = model.pool.get(("head", tap))
+            shift, _ = model.effect(t.f1, t.f2, "head", tap)
+            if pool and gap == shift and pool[gap] >= 3 and pool[gap]*2 >= sum(pool.values()):
+                possible.append(tap)
+        if possible or gap == 0:
+            yield Candidate(replace(t.neutral(), mode=mode), estimate, 4,
+                            "neutral_title_probe",
+                            (row.source, delta, -removal, sum(counts.values()), tuple(possible)))
+
+
+def _retry_neutral_clock(goal, player, rows, model):
+    """An unrecognised gross miss cannot teach an endpoint adjustment.
+
+    Recover the earlier neutral plan from the preceding cards, not from a
+    target-specific receipt or an inferred host-to-console phase.
+    """
+    if len(rows) < 2 or player.reference:
+        return
+    last = rows[-1]
+    if (last.timing.op == 32363 and len(rows) >= 3 and rows[-2].timing.op == 32371
+            and rows[-2].home == last.home
+            and abs(signed(last.actual-goal)) >= 4096
+            and abs(signed(last.actual-rows[-2].actual)) >= 4096):
+        # The two titles produced distinct gross misses. Test a midpoint of
+        # the host deadlines once, without interpreting ID order as time.
+        for probe in _retry_neutral_clock(goal, player, rows[:-1], model):
+            if probe.timing == last.timing:
+                yield Candidate(replace(last.timing, op=32367), probe.predicted, 2,
+                                "neutral_clock_midpoint", (rows[-2].source,last.source,32371,32363))
+        return
+    if (last.timing.op != 32371 or abs(signed(last.actual-goal)) < 4096
+            or rows[-2].home != last.home or last.timing != last.timing.neutral()):
+        return
+    if any(_neighbor(goal, player, last, model)):
+        return
+    for probe in _neutral_title_probe(goal, player, rows[:-1], model):
+        if probe.timing == last.timing:
+            yield Candidate(replace(probe.timing, op=32363), probe.predicted, 2,
+                            "neutral_clock_probe", (rows[-2].source, last.source, -8))
+
+
 def search(goal, player, history=(), *, limit=6, model=None):
     target = number(goal)
     if not 1 <= limit <= 100:
@@ -347,7 +427,8 @@ def search(goal, player, history=(), *, limit=6, model=None):
         if not player.reference:
             for stream in (coarse(rows[-1],target,model,rows[:-1]), menu_trials(rows,target,model),
                            boxes(rows,target), transfers(rows,target), corrected_siblings(rows,target,model),
-                           _realign_title(target,player,rows,model)):
+                           _realign_title(target,player,rows,model), _neutral_title_probe(target,player,rows,model),
+                           _retry_neutral_clock(target,player,rows,model)):
                 for c in stream:
                     offer(c)
         if abs(signed(rows[-1].actual-target))>=4096:

@@ -4,7 +4,8 @@ import unittest
 from automation.tid_inverse.calibration import boxes, coarse, corrected_siblings, menu_trials, transfers
 from automation.tid_inverse.model import public_model
 from automation.tid_inverse.plan import describe
-from automation.tid_inverse.search import effect_table, search, _measured_probe, _controls, _realign_title
+from automation.tid_inverse.search import (effect_table, search, _measured_probe, _controls,
+                                          _realign_title, _neutral_title_probe, _retry_neutral_clock)
 from automation.tid_inverse.timing import Player, Reading, Timing
 
 
@@ -91,6 +92,10 @@ class CardControls(unittest.TestCase):
         pooled, = options(other, 65531)
         self.assertFalse(pooled.evidence[-1])
         self.assertEqual(pooled.evidence[4:6], (10, 10))
+        weak = options(replace(t,f1=2736,f2=610), 2)
+        self.assertTrue(weak)
+        self.assertTrue(all(a.origin=="pooled_single_probe" and a.evidence[4]>=3 for a in weak))
+        self.assertFalse(options(replace(t,f1=2736,f2=610), 3))
         self.assertFalse(options(replace(t, f2=1234), 65531))
         self.assertFalse(options(t, 65524))
 
@@ -128,6 +133,30 @@ class CardControls(unittest.TestCase):
         self.assertFalse(move(replace(second,home=1250)))
         self.assertFalse(move(replace(second,actual=target)))
         self.assertFalse(move(replace(second,timing=replace(a,begin=7,end=-7))))
+
+    def test_title_measurement_is_not_a_paired_hit(self):
+        p = Player("Kr7", "male")
+        t = Timing(2694,635,103,"start",tail="24/START/3")
+        r = Reading(p,t,65529,"one",1200)
+        model = public_model()
+        probe, = _neutral_title_probe(9,p,[r],model)
+        self.assertEqual((probe.predicted, probe.timing), (15,replace(t.neutral(),mode="short")))
+        self.assertEqual(probe.evidence[:4], ("one",28,-6,10))
+        self.assertFalse(list(_neutral_title_probe(9,p,[replace(r,timing=replace(t,tail="23/START/3"))],model)))
+        self.assertFalse(list(_neutral_title_probe(9,p,[replace(r,actual=9)],model)))
+        self.assertFalse(list(_neutral_title_probe(9,p,[replace(r,timing=replace(t,head="hold24"))],model)))
+        wrong = Reading(p, probe.timing, 30000, "two", 1200)
+        retry, = _retry_neutral_clock(9,p,[r,wrong],model)
+        self.assertEqual((retry.timing,retry.predicted), (replace(probe.timing,op=32363),15))
+        self.assertFalse(list(_retry_neutral_clock(9,p,[r,replace(wrong,actual=28)],model)))
+        self.assertFalse(list(_retry_neutral_clock(9,p,[r,replace(wrong,home=1250)],model)))
+        self.assertFalse(list(_retry_neutral_clock(9,p,[wrong],model)))
+        again = Reading(p,retry.timing,51000,"three",1200)
+        mid, = _retry_neutral_clock(9,p,[r,wrong,again],model)
+        self.assertEqual((mid.timing,mid.predicted), (replace(probe.timing,op=32367),15))
+        self.assertFalse(list(_retry_neutral_clock(9,p,[r,wrong,replace(again,actual=30001)],model)))
+        self.assertFalse(list(_retry_neutral_clock(9,p,[r,wrong,replace(again,actual=15)],model)))
+        self.assertFalse(list(_retry_neutral_clock(9,p,[r,wrong,again,replace(again,source="four")],model)))
 
     def test_wraparound_and_identity(self):
         t = replace(self.full, story=-3, end=-4)
