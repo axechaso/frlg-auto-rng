@@ -1,0 +1,133 @@
+import unittest
+from dataclasses import replace
+from unittest.mock import patch
+
+from automation.tid_inverse import title_seeds as seeds
+from automation.tid_inverse.model import public_model
+from automation.tid_inverse.search import search
+from automation.tid_inverse.slips import (Hypothesis, _correction, corrections,
+                                          describe_slips, explain, fine_probe)
+from automation.tid_inverse.timing import Player, Reading, Timing, signed
+
+
+class Titles(unittest.TestCase):
+    def test_local_alignment(self):
+        self.assertEqual([seeds.local_seed(x, 1835) for x in ('short','long','start')],
+                         [0x2CDA,0x2CEE,0x2CDB])
+        self.assertEqual([seeds.local_seed(x, 1836) for x in ('short','long','start')],
+                         [0x75F5,0x7604,0x75F6])
+        self.assertEqual(seeds.local_seed('long',1834),0xE475)
+        self.assertEqual(seeds.local_seed('short',1834),0xE46C)
+        self.assertEqual(seeds.local_seed('start',1837),0x9520)
+        with self.assertRaises(ValueError):
+            seeds.lookup('firered',1,'tap',-1)
+        with self.assertRaises(ValueError):
+            seeds.lookup('firered',1,'tap',10000)
+        self.assertNotEqual(seeds.lookup('firered',1,'held',110,'Stereo'),
+                            seeds.local_seed('long',1835))
+
+    def test_missing_and_zero_are_distinct(self):
+        self.assertIsNone(seeds.lookup("leafgreen",40,"tap",0))
+        self.assertEqual(seeds.lookup("leafgreen",40,"tap",0,"Mono","L=A","START"),0)
+        self.assertTrue(any(opt.get('second_button') for opt in seeds.ways('firered',0xBC)))
+        for name in ("firered","leafgreen"):
+            self.assertTrue(list(seeds.ways(name, 0)))
+
+    def test_integrity(self):
+        with patch.object(seeds, 'HASH', {'firered.txt':'bad'}):
+            with self.assertRaises(ValueError):
+                seeds._data('firered.txt')
+
+
+class SlipTests(unittest.TestCase):
+    def setUp(self):
+        self.model = public_model()
+        self.p = Player('A','male')
+        self.t = Timing(2800,410,90)
+        self.goal = self.model.estimate(self.p, self.t).value
+
+    def test_coordinates_and_seed_assumptions(self):
+        for dx,dy in ((0,0),(-1,-1),(1,1),(0,1),(-1,0)):
+            actual = self.model.estimate(self.p,replace(self.t,f1=2800+dx,f2=410+dy-dx)).value
+            row = Reading(self.p,self.t,actual,'test')
+            a = explain(row,self.model)
+            self.assertAlmostEqual(sum(o.weight for o in a),1)
+            self.assertTrue(any((o.entry,o.ok,o.wait,o.title,o.error)==(dx,dy,dy-dx,0,0)
+                                for o in a))
+            self.assertEqual(describe_slips(row,self.model)['scope'],'conditional_only')
+        self.assertEqual(explain(replace(row,player=Player('A','male','ns2-lg-en')),self.model),())
+        self.assertEqual(signed(0-65535),1)
+
+    def test_conflicting_cards_and_minimum_support(self):
+        h = Hypothesis(0,1,1,0,0,1.)
+        self.assertEqual(_correction([[h]],'entry'),0)
+        self.assertEqual(_correction([[h],[replace(h,entry=-1)]],'entry'),0)
+        self.assertEqual(_correction([[h],[h]],'entry'),-4)
+        self.assertEqual(_correction([[h],[h]],'wait'),0)
+        self.assertEqual(_correction([[replace(h,error=96)],[h]],'entry'),0)
+        self.assertEqual(_correction([[replace(h,weight=.6),replace(h,entry=0,weight=.4)]]*3,'entry'),0)
+
+    def test_correction_uses_relative_wait_and_separate_home(self):
+        wrong=self.model.estimate(self.p,replace(self.t,f2=411)).value
+        row=Reading(self.p,self.t,wrong,"first",1200)
+        later=replace(row,source="second")
+        self.assertFalse(list(corrections(self.goal,[row,replace(later,home=1250)],self.model)))
+        options=list(corrections(self.goal,[row,later],self.model))
+        self.assertTrue(any(x.timing==replace(self.t,end=-4) for x in options))
+        self.assertFalse(any(x.timing.begin for x in options))
+        ranked=search(self.goal,self.p,[row,later],limit=10)
+        self.assertTrue(any(x.timing.end<0 for x in ranked))
+
+    def test_fine_probe_never_invents_shift(self):
+        old=Reading(self.p,self.t,self.goal,"n",1200)
+        row=Reading(self.p,replace(self.t,head="24/START/3"),(self.goal-6)%65536,"h",1200)
+        goal=(self.goal-7)%65536
+        probe,=fine_probe(goal,[old,row],self.model)
+        self.assertEqual(probe.predicted,row.actual)
+        self.assertEqual(probe.timing,replace(row.timing,letter=91))
+        self.assertFalse(list(fine_probe(goal,[replace(old,home=1250),row],self.model)))
+
+    def test_bracket_is_interpolated_in_ms_not_card_units(self):
+        def fake(dn, end, key):
+            val = self.model.estimate(self.p, replace(self.t, f2=self.t.f2+dn)).value
+            return Reading(self.p, replace(self.t, end=end), val, key, 1200)
+        early, ontime, late = fake(-1,0,"a"), fake(0,3,"b"), fake(1,2,"c")
+        opts = list(corrections((self.goal-1)%65536, [early,ontime,late], self.model))
+        self.assertEqual(len(opts),1)
+        choice = opts[0]
+        self.assertEqual((choice.timing.end, choice.predicted, choice.origin),
+                         (1,self.goal,"clock_bracket_probe"))
+        self.assertFalse(list(corrections(self.goal, [early,replace(ontime,home=1250),late],self.model)))
+
+    def test_navigation_probe_shifts_entire_name_but_not_confirmation(self):
+        from automation.tid_inverse.plan import keys
+        p = Player('Kc7','male')
+        t = Timing(2739,337,103,'short',1)
+        base = self.model.estimate(p,t).value
+        anchor = Reading(p,t,base,'entry',1200)
+        actual = Reading(p,replace(t,head='24/START/3'),(base-6)%65536,'control',1200)
+        c, = fine_probe((base-7)%65536,[anchor,actual],self.model)
+        x, nav, y = keys(p,actual.timing)
+        a, shifted, b = keys(p,c.timing)
+        self.assertEqual((x,y),(a,b))
+        self.assertEqual([q[1:] for q in nav],[q[1:] for q in shifted])
+        self.assertTrue(all(after[0]-old[0] in (16,17) for after,old in zip(shifted,nav)))
+
+    def test_prompt_button_is_an_isolated_trial(self):
+        from automation.tid_inverse.slips import open_key_probe
+        from tools.tid_clock.compile_plan import compile_edges, packet
+        row = Reading(self.p,self.t,self.goal,"rx",1200)
+        goal=(self.goal+1)%65536
+        c,=open_key_probe(goal,[row],self.model)
+        self.assertEqual(c.predicted,row.actual)
+        before=compile_edges(self.p,self.t)
+        after=compile_edges(self.p,c.timing)
+        self.assertEqual([(x[1],y[1]) for x,y in zip(before,after) if x!=y],
+                         [(packet("A"),packet("B"))])
+        with self.assertRaises(ValueError):
+            c.timing.validate(replace(self.p,reference=True))
+        self.assertFalse(list(open_key_probe(goal,[row,replace(row,timing=c.timing)],self.model)))
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -5,6 +5,7 @@ from itertools import product
 
 from .calibration import Candidate, boxes, coarse, corrected_siblings, menu_trials, rank, transfers
 from .model import EXTRA, public_model, seed_delta, tail_key
+from .slips import consistent_clock, corrections, fine_probe, open_key_probe, title_risk
 from .timing import BASE, TAPS, ENTRY_HOLDS, Timing, keyboard, number, page_jump, signed
 
 
@@ -192,7 +193,8 @@ def _on_card(goal, player, rows, model, learned):
                 continue
             if abs(signed(error + delta)) < abs(error) and abs(signed(error + delta)) <= 15:
                 yield Candidate(replace(t, mode=mode), (r.actual + delta) % 65536,
-                                3 + abs(signed(error + delta))*2, "title_contrast", (r.source, delta))
+                                3 + abs(signed(error + delta))*2 + title_risk(r, model),
+                                "title_contrast", (r.source, delta))
         if abs(error) > 32:
             continue
         if seen[t] == 1 and abs(error) <= 3:
@@ -358,6 +360,8 @@ def _neighbor(goal, player, row, model):
     tests.sort()
     gap, dx, dn, value = tests[0]
     if gap > 100 or tests[1][0] - gap < 100 or (dx, dn) == (0, 0):
+        return
+    if not consistent_clock(row, model, dx, dn):
         return
     try:
         base = model.estimate(player, t)
@@ -535,6 +539,12 @@ def search(goal, player, history=(), *, limit=6, model=None):
         offer(c)
     if rows:
         if not player.reference:
+            for c in corrections(target, rows, model):
+                offer(c)
+            for c in fine_probe(target, rows, model):
+                offer(c)
+            for c in open_key_probe(target, rows, model):
+                offer(c)
             for c in _exit_probe(target, player, rows, model, learned):
                 offer(c)
             for stream in (coarse(rows[-1],target,model,rows[:-1]), menu_trials(rows,target,model),

@@ -6,6 +6,8 @@ from .plan import describe
 from .feedback import read_cards
 from .search import search, coverage
 from .timing import Player
+from .model import public_model
+from .slips import describe_slips
 
 
 def main():
@@ -28,6 +30,9 @@ def main():
         else:
             history=read_cards(args.cards) if args.cards else ()
             out = [describe(p, args.tid, c) for c in search(args.tid, p, history, limit=args.limit)]
+            matching = [r for r in history if r.player == p]
+            if matching:
+                out[0]["last_card_fit"] = describe_slips(matching[-1], public_model())
         print(json.dumps(out, ensure_ascii=False, indent=2))
     except (OSError,ValueError,TypeError,KeyError) as exc:
         cli.error(str(exc))

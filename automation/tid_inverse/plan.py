@@ -39,7 +39,7 @@ def keys(player, t):
     def rel(frame):
         return ms(x + frame) - ms(x)
 
-    left = [[0, "A", ENTRY_HOLDS.get(t.head,50)]]
+    left = [[0, "B" if t.head == "openB" else "A", ENTRY_HOLDS.get(t.head,50)]]
     if t.head in TAPS:
         left.append(list(TAPS[t.head]))
     path = navigation(player.name)

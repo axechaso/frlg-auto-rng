@@ -1,0 +1,265 @@
+"""Card-only inverse timing inference for the locally calibrated English FR route.
+
+A candidate is an explanation, never a measurement. Entry and confirmation
+share the story timeline. The second host wait is relative to the first one.
+"""
+from collections import defaultdict
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from math import fsum
+
+from .calibration import Candidate
+from .model import seed_delta
+from .timing import BASE, keyboard, signed
+from .title_seeds import local_seed
+
+
+@dataclass(frozen=True)
+class Hypothesis:
+    title: int
+    entry: int
+    ok: int
+    seed: int
+    error: int
+    weight: float
+
+    @property
+    def wait(self):
+        return self.ok - self.entry
+
+
+def _effect(model, x, n, t):
+    # Unknown supplements should widen the fit, not invalidate a card.
+    adjustment = uncertainty = 0
+    for side, key, width in (("head", t.head, 0), ("tail", t.tail, t.width)):
+        if key == BASE and not width:
+            continue
+        value, source = model.effect(x, n, side, key, width)
+        adjustment += value or 0
+        uncertainty += 3 if source == "paired_public" else 12
+    return adjustment, uncertainty
+
+
+@lru_cache(maxsize=96)
+def _surface(model, p, f1, f2, letter, mode, extra):
+    kb = keyboard(p)
+    pages = kb.pages + extra
+    minimum = kb.minimum(letter, extra)
+    grid = []
+    for u in range(-15, 16):
+        x = f1 + u
+        if x not in model.s:
+            continue
+        offsets = []
+        for j in (0, -1, 1):
+            seed = local_seed(mode, 1835 + j)
+            if seed is None:
+                continue
+            try:
+                offsets.append((j, seed, seed_delta(x, seed, p.gender, p.k)))
+            except ValueError:
+                continue
+        for v in range(-40, 41):
+            n = f2 + v - u
+            if not minimum <= n <= 1600:
+                continue
+            # A missing output phase is not a zero or an interpolated entry.
+            try:
+                ref = model.base(x, n, 0x2CD5, "male", 1240, pages, letter, extended=True)
+            except (KeyError, ValueError):
+                continue
+            grid.append((u, v, ref.value, ref.quality, offsets))
+    return grid
+
+
+@lru_cache(maxsize=128)
+def explain(row, model):
+    p, t = row.player, row.timing
+    if p.reference or p.device != "ns1-fr-en":
+        return ()
+    possible = []
+    for u, v, ref, quality, offsets in _surface(model, p, t.f1, t.f2, t.letter, t.mode, t.extra):
+        # Even an unknown fine adjustment has a much smaller scale than a frame.
+        if min((abs(signed(row.actual-ref-d)) for _, _, d in offsets), default=65536) > 544:
+            continue
+        control, extra = _effect(model, t.f1+u, t.f2+v-u, t)
+        scale = 8 + 2*quality + extra
+        # Heavy tails allow large slips without letting a remote match dictate
+        # a correction. Do not infer which title key was sent from a TID.
+        prior = 1 / ((1 + u*u) * (1 + v*v) * (1 + (u-v)**2))
+        for j, seed, delta in offsets:
+            err = signed(row.actual - ref - delta - control)
+            if abs(err) <= 480:
+                weight = prior / ((1 + j*j) * (1 + (err/scale)**2)**2 * scale)
+                possible.append(Hypothesis(j, u, v, seed, err, weight))
+    total = fsum(a.weight for a in possible)
+    return tuple(replace(a, weight=a.weight/total)
+                 for a in sorted(possible, key=lambda a: -a.weight))
+
+
+def describe_slips(row, model):
+    options = explain(row, model)
+    return dict(source=row.source, scope="conditional_only", alternatives=len(options),
+                top=[dict(title=h.title, entry=h.entry, ok=h.ok, interval=h.wait,
+                          seed=f"{h.seed:04X}", residual=h.error, weight=round(h.weight, 6))
+                     for h in options[:5]])
+
+
+def _correction(items, attribute):
+    # Each card contributes at most one vote, divided among its explanations.
+    votes = defaultdict(float)
+    for options in items:
+        if not options or abs(options[0].error) > 80:
+            continue
+        for h in options:
+            votes[getattr(h, attribute)] += h.weight
+    total = fsum(votes.values())
+    if total < 1.999:
+        return 0
+    for direction in (-1, 1):
+        if votes[direction] >= .78 * total:
+            return -4 * direction
+    return 0
+
+
+def consistent_clock(row, model, dx, dn):
+    """Veto a confident single-seed proposal with contradicting alternatives."""
+    if row.player.reference or row.player.device != "ns1-fr-en":
+        return True
+    options = explain(row, model)
+    if not options:
+        return False
+    return (abs(options[0].error) <= 80 and
+            fsum(h.weight for h in options if h.entry == dx and h.wait == dn) >= .75)
+
+
+def title_risk(row, model):
+    """Do not move the title on the assumption that an ambiguous card was on time."""
+    if row.player.reference or row.player.device != "ns1-fr-en":
+        return 0
+    options = explain(row, model)
+    on_time = fsum(o.weight for o in options if not (o.title or o.entry or o.ok)
+                   and abs(o.error) <= 40)
+    return 0 if on_time >= .55 else 8
+
+
+def open_key_probe(goal, rows, model):
+    """Change only the key closing the name prompt. Its cycle effect is unknown."""
+    if not rows or rows[-1].player.reference or rows[-1].player.device != "ns1-fr-en":
+        return
+    for r in reversed(rows):
+        t = r.timing
+        gap = abs(signed(r.actual-goal))
+        if not 0 < gap <= 2 or t != t.neutral() or title_risk(r, model):
+            continue
+        if any(q.timing == t and q.actual != r.actual for q in rows):
+            continue
+        alt = replace(t, head="openB")
+        if any(q.timing == alt for q in rows):
+            continue
+        yield Candidate(alt, r.actual, 4+gap, "prompt_button_probe",
+                        (r.source, "A", "B", "unknown_delta", describe_slips(r, model)))
+
+
+def fine_probe(goal, rows, model):
+    """Shift the whole navigation block on a confirmed, narrowly bracketed path.
+
+    Do not invent a +/-1 cycle control. The unchanged prior card is the forecast.
+    Prefer a position with an independently observed neutral vs tap contrast.
+    """
+    if not rows or rows[-1].player.device != "ns1-fr-en" or rows[-1].player.reference:
+        return
+    for row in reversed(rows):
+        t = row.timing
+        gap = abs(signed(row.actual-goal))
+        if not 0 < gap <= 3 or t == t.neutral() or title_risk(row, model):
+            continue
+        peers = [r for r in rows if r.home == row.home and r.player == row.player]
+        anchors = [r for r in peers if r.timing == t.neutral()]
+        if (not anchors or len({a.actual for a in anchors}) != 1
+                or not gap < abs(signed(anchors[0].actual-goal)) <= 16
+                or any(r.timing == t and r.actual != row.actual for r in peers)):
+            continue
+        first = keyboard(row.player).first
+        # START (cursor to OK) can move with navigation. Final A stays fixed.
+        alt = replace(t, letter=t.letter+1 if t.letter < first+8 else t.letter-1)
+        if any(r.timing == alt for r in rows):
+            continue
+        try:
+            alt.validate(row.player)
+        except ValueError:
+            continue
+        yield Candidate(alt, row.actual, 3+gap, "navigation_frame_probe",
+                        (anchors[0].source, row.source, t.letter, alt.letter, describe_slips(row, model)))
+
+
+def corrections(goal, rows, model):
+    """Adjust only clocks supported by several cards from matching launches."""
+    if not rows:
+        return
+    latest = rows[-1]
+    t = latest.timing
+    p = latest.player
+    if p.reference or p.device != "ns1-fr-en":
+        return
+    common = [r for r in rows if r.player == p and r.home == latest.home
+              and r.timing.neutral() == t.neutral()][-20:]
+    if any(r.actual == goal for r in common):
+        return
+    group = [explain(r, model) for r in common]
+    if not group[-1] or abs(group[-1][0].error) > 80:
+        return
+    yield from _bracket(goal, latest, rows, model, group[-1])
+    if len(common) < 2:
+        return
+    try:
+        estimate = model.estimate(p, t).value
+    except (KeyError, ValueError):
+        return
+    if abs(signed(estimate-goal)) > 16:
+        return
+    for attr, field in (("title", "op"), ("entry", "begin"), ("wait", "end")):
+        step = _correction(group, attr)
+        if not step or getattr(group[-1][0], attr)*step >= 0:
+            continue
+        candidate = replace(t, **{field:getattr(t, field)+step})
+        try:
+            candidate.validate(p)
+        except ValueError:
+            continue
+        yield Candidate(candidate, estimate, 3 + abs(signed(estimate-goal)), "joint_clock_probe",
+                        (attr, step, tuple(r.source for r in common), describe_slips(latest, model)))
+
+
+def _bracket(goal, last, rows, model, posterior):
+    """Select an interior deadline rather than crossing an observed opposite edge."""
+    t = last.timing
+    slip = posterior[0].wait
+    if abs(slip) != 1 or sum(o.weight for o in posterior if o.wait == slip) < .90:
+        return
+    points = []
+    # Do not let very old launches dominate a changed controller clock.
+    for row in rows[-21:-1]:
+        q = row.timing
+        if (row.player != last.player or row.home != last.home
+                or replace(q.neutral(), end=t.end) != t.neutral()):
+            continue
+        options = explain(row, model)
+        if not options or abs(options[0].error) > 40:
+            continue
+        wait = options[0].wait
+        if sum(o.weight for o in options if o.wait == wait) < .9:
+            continue
+        points.append((row, wait))
+    opposite = [r for r,w in points if w == -slip and (t.end-r.timing.end)*slip > 1]
+    near = [r for r,w in points if not w and r.timing.head == t.head
+            and r.timing.tail == t.tail and abs(signed(r.actual-goal)) <= 12]
+    if not opposite or not near or len({r.actual for r in near}) != 1:
+        return
+    bound = min(opposite, key=lambda r: abs(r.timing.end-t.end))
+    step = (abs(t.end-bound.timing.end)//2)*slip
+    candidate = replace(t, end=t.end-step)
+    reference = near[-1]
+    yield Candidate(candidate, reference.actual, 1, "clock_bracket_probe",
+                    (bound.source, reference.source, last.source, reference.timing.width,
+                     t.width, -step, describe_slips(last, model)))

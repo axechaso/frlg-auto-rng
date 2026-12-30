@@ -231,6 +231,7 @@ jobs:
           tests.test_compute_regressions
           tests.test_tid_rng137
           tests.test_tid_inverse
+          tests.test_tid_slips
           tests.test_tid_controls
           tests.test_tid_clock
           tests.test_tid_bootstrap

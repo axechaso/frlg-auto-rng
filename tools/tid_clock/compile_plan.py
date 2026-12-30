@@ -24,7 +24,7 @@ _spec.loader.exec_module(codec)
 
 def packet(button):
     report = codec.SwitchReport()
-    if button in ("A", "PLUS", "MINUS"):
+    if button in ("A", "B", "PLUS", "MINUS"):
         report.button = getattr(codec.SwitchButton, button)
     elif button == "DOWN":
         report.hat = codec.SwitchHAT.BOTTOM

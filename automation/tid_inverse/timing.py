@@ -1,10 +1,13 @@
 """Frame coordinates are nominal GBA VBs. Host deadlines are milliseconds."""
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from types import MappingProxyType
+
+from .title_seeds import LOCAL_KEYS, local_seed
 
 # Only the first three buttons have console-specific candidate seeds here.
 # The delayed titles were measured on the other machine only.
-LOCAL = {"long": 0x2CEE, "short": 0x2CDA, "start": 0x2CDB}
+LOCAL = MappingProxyType({key: local_seed(key, 1835) for key in LOCAL_KEYS})
 REFERENCE = {"long": 0x2CD5, "short": 0x2CCC, "start": 0x2CCD,
              "late105": 0xBFD7, "late210": 0x24F7}
 TITLE = {"long": ("A", 2100), "short": ("A", 1500), "start": ("PLUS", 3000)}
@@ -137,7 +140,8 @@ class Timing:
                 or not 2673 <= self.f1 <= 2973 or not 0 <= self.extra <= 3
                 or not kb.first <= self.letter <= kb.first + 8
                 or not kb.minimum(self.letter, self.extra) <= self.f2 <= 1600
-                or self.head not in (BASE, *TAPS, *ENTRY_HOLDS) or self.tail not in (BASE, *TAPS)
+                or self.head not in (BASE, "openB", *TAPS, *ENTRY_HOLDS) or self.tail not in (BASE, *TAPS)
+                or (self.head == "openB" and (player.reference or player.device != "ns1-fr-en"))
                 or self.width not in WIDTHS or self.width and self.tail != BASE
                 or self.mode not in player.seeds or not 32330 <= self.op <= 32460
                 or abs(self.begin) > 10 or abs(self.end) > 8

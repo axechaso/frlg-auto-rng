@@ -1,5 +1,17 @@
 # 英文火红 TID 反查与校准
 
+### 标题表与偏帧判断
+
+内置 [XORnado v1.0.1 的英文 Switch 标题 Seed 表](https://github.com/Xenon-Hacks/XORnado/tree/2676313a10a7c02af2e71bee87a5ba235e0803ee/seeds)，保留 [MIT 声明](../automation/tid_inverse/title_data/LICENSE)。离线查询 `python -m automation.tid_inverse.title_seeds firered 2CEE` 可列出该 Seed 的标题轮次、按键类型与设置。表中空项与 0000 分别处理，后期稀疏行和特殊 B 键不自动执行。当前实机采样锚点仅适用于 `ns1-fr-en` 的首轮 Mono / Help 路线，VB 1835 对应索引 110。使用其他设备时，候选中的 Seed 仅作初始假设，禁用这套偏帧推断。
+
+回填时对每条卡片分别检验标题前后一帧、进取名前后 15 帧及确认前后 40 帧。只访问有相应入口和出口数据的格点。两者都是相对于剧情的帧偏移，脚本末键等待的调整量取两者之差。借鉴[双时间点校准方法](https://github.com/Xenon-Hacks/XORnado/blob/v1.0.1/src/template.html#L807-L829)，本项目用独立实现的加权误差模型评估自己的 S/H、默认名、首字、换页及补键记录。权重仅用于排序，未经概率校准。输出 `last_card_fit` 保留前五种解释和候选总数，任何读卡推断都不会成为 `observed_seed`。
+
+偏帧校准按设备、性别、姓名、HOME 及按键路径隔离。最多使用最近 20 张同路径卡片估计偏差方向，多条记录支持才尝试小步调整。若已观测到偏早与偏晚两侧，且有同入口的近目标卡片，优先试两侧之间的毫秒值。该次预估保留参考卡号，不能用目标值代替。单次读卡不识别未知的毫秒误差来源。工具无须连接插件。
+
+两种近目标试探各自保留输入证据。`navigation_frame_probe` 改变从首字导航到移至 OK 的按键时刻，最终确认的 A 不动。`prompt_button_probe` 只把进取名 A 换成 B，入口动作记为 `openB`。该模式只对本机英文火红提示页启用，不预设恒定的周期变化。
+
+作者的[实验说明](https://github.com/Xenon-Hacks/XORnado/blob/v1.0.1/WRITEUP.md)提到用 PC 模拟器计算时序，未提供模拟器。核对其两款[英文 TID 数据](https://github.com/Xenon-Hacks/XORnado/blob/v1.0.1/src/data.json)，每款有 89 个进取名延迟，每个延迟有连续 5,000 个确认点。没有将这些固定男 A 的 TID 或第三方程序导入本项目。
+
 本模块提供离线的候选计算和回填。目标 TID 取 0 到 65535，输出保留五位。姓名使用英文取名页的 75 个字符，长度 1 到 7。大小写、性别和设备标识都参与历史分组。执行命令时请使用已有项目的 Python 环境。
 
 ```powershell
