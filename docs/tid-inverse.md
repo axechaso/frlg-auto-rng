@@ -55,6 +55,24 @@ python -m automation.tid_inverse --name Abc --gender female --tid 12345 --easyco
 
 Python 接口 `window_search(goal, player, rows, rejected=timings)` 还可排除中途停止、没有卡片的既往时序。已有实际命中或没有可用候选时返回空列表。同一窗口试验不会自动切换到其他算法。默认搜索不变。
 
+### 优先使用常用标题时点
+
+```sh
+python -m automation.tid_inverse --name Abc --gender female --tid 12345 --easycon --window-search --prefer-center
+```
+
+也可以向 `window_search` 传入 `prefer_center=True`。这项实验优先试原时点或推迟 210 帧的时点，普通单格的按键计划提前 7 毫秒。两个独立的标题格仍可能对应同一个种子，知道种子并不能锁定菜单帧。首次选点同时比较不补按和第 24 帧补按 START 的方案。补按的效果随位置变化。
+
+后续传入同一身份的合格卡片。调度器比较多种可能的偏帧，将菜单、取名和末键的变化分开计算。它会限制在同一对 F1、F2 上反复试探，优先测试只改一端的操作或保留原毫秒微调的标题变化。新候选只是假设，执行后仍需读卡。
+
+| 输出 | 含义 |
+| --- | --- |
+| `correct_frame`、`correct_gap` | 根据历史卡号推断偏帧，尝试修正时点 |
+| `retitle`、`local_pulse`、`adjust_both` | 换标题、改补按，或两者同时调整 |
+| `letter_probe` | 首字时机前后移动 4 帧。改变量未知，`estimated` 保留参考卡号，`evidence.scope` 为 `unknown_letter_effect` |
+
+两种搜索都不读取主机内存。请独立记录每次试验的事前时序与实际训练家卡，分别统计精确命中和近似结果。不同姓名、性别或设备上的成功轮数不能直接套用。
+
 ### 批量查询
 
 同一 Python 进程调用 `search` 时，第一次查询会为当前身份和固定的公开模型建立反向索引，后续查询复用。索引按 16 位 TID 分桶，保留原始遍历顺序、入口、出口、首字、换页、标题方式和质量分。独立检查能用成对补按的格点，然后用未检查格点的最低可能代价决定何时停止扩展。保留最近两组索引，不向磁盘写身份或存档。外部传入的自定义模型仍走原遍历。

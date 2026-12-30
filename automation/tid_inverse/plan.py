@@ -1,9 +1,23 @@
 """Deterministic route conversion from frames to controller deadlines."""
 import itertools
 from dataclasses import asdict
+from typing import NamedTuple
 
 from .model import public_model
 from .timing import BASE, CODES, ENTRY_HOLDS, TAPS, TITLE, WIDTHS, keyboard, ms, number
+
+
+class WindowEvidence(NamedTuple):
+    method: str
+    sources: tuple
+    baseline: int
+    delta: int
+    aim: int
+    seed: str
+    adjustment: int = 0
+    # Score weights and public-table provenance. No measured game seed.
+    support: tuple = ()
+    scope: str = "conditional_only"
 
 
 def navigation(name):
@@ -64,7 +78,7 @@ def describe(player, goal, candidate):
     t = candidate.timing
     target = number(goal)
     seed = t.title_seeds(player)[t.mode]
-    window = candidate.origin in {"reachable_table", "visual_title", "visual_title_control", "table_realign"}
+    window = isinstance(candidate.evidence, WindowEvidence)
     if candidate.origin == "phase_probe" or window:
         seed = int(candidate.evidence.seed, 16)
     try:

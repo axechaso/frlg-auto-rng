@@ -6,151 +6,16 @@ Use the issuer's actual OP for each card, including sub-frame adjustments.
 
 from collections import Counter, defaultdict
 from dataclasses import replace
-from functools import lru_cache
 from itertools import chain
 from math import exp
-from typing import NamedTuple
 
 from .alignment import matches
 from .calibration import Candidate
-from .model import public_model, seed_delta, tail_key
-from .plan import keys
-from .timing import BASE, Timing, keyboard, ms, number, page_jump, signed
-from .title_seeds import LOCAL_KEYS, local_seed
-
-
-class Window(NamedTuple):
-    delta: int
-    mode: str
-    op: int
-    aim: int
-    seed: int
-    penalty: float
-
-
-class WindowEvidence(NamedTuple):
-    method: str
-    sources: tuple
-    baseline: int
-    delta: int
-    aim: int
-    seed: str
-    adjustment: int = 0
-    # Score weights and public-table provenance. No measured game seed.
-    support: tuple = ()
-    scope: str = "conditional_only"
-
-
-def _geometry(t):
-    return t.f1, t.f2, t.letter, t.extra, t.head, t.tail, t.width
-
-
-@lru_cache(maxsize=1024)
-def _windows(x, gender, k):
-    """Collapse adjacent equal seeds and use the middle of their two slots."""
-    options = []
-    for delay in (0, 210, 105):
-        for j in (0, 1, -1, 2, -2, 3, 4, 5):
-            for mode in LOCAL_KEYS:
-                index = 1835 + delay + j
-                seed = local_seed(mode, index)
-                if seed is None:
-                    continue
-                if j > -2 and seed == local_seed(mode, index - 1):
-                    continue
-                wide = seed == local_seed(mode, index + 1)
-                try:
-                    d = seed_delta(x, seed, gender, k)
-                except ValueError:
-                    continue
-                op = 32371 + ms(delay + j) + (7 if wide else 0)
-                if op - ms(delay) > 32460:
-                    continue
-                risk = (
-                    0.44 * (mode != "long")
-                    + 0.22 * abs(j)
-                    + 0.7 * (delay == 210)
-                    + 3 * (delay == 105)
-                    - 2.15 * wide
-                )
-                options.append(Window(d, mode, op, j, seed, risk))
-    return tuple(options)
-
-
-@lru_cache(maxsize=24)
-def _initial(target, p):
-    """Index candidate baselines by subtracting the title cost from the target.
-
-    A card can refine an uncertain table entry. Reward points which have
-    multiple ways of accommodating a small error without changing F1 or F2.
-    """
-    model = public_model()
-    kb = keyboard(p)
-    letters = defaultdict(set)
-    for pos, letter in model.letters:
-        if kb.first <= letter <= kb.first + 8:
-            letters[pos].add(letter)
-    pool = []
-    totals = sorted(model.h)
-    for x in sorted(model.s):
-        aims = defaultdict(list)
-        for w in _windows(x, p.gender, p.k):
-            aims[(target - w.delta) & 65535].append((w.penalty, w))
-        if not aims:
-            continue
-        for total in totals:
-            n = total - x
-            if not kb.saved_minimum(kb.first) <= n <= 1600:
-                continue
-            for letter in sorted({kb.first} | letters.get(tail_key(x, n), set())):
-                if kb.saved_minimum(letter) > n:
-                    continue
-                try:
-                    ref = model.base(x, n, 0x2CD5, "male", 1240, kb.pages, letter)
-                except ValueError:
-                    continue
-                for extra in range(4):
-                    if kb.saved_minimum(letter, extra) > n:
-                        break
-                    change = page_jump(n, kb.pages + extra) - page_jump(n, kb.pages)
-                    if extra and not change:
-                        continue
-                    raw = (ref.value + change) & 65535
-                    if raw in aims:
-                        risk, w = min(aims[raw])
-                        coverage = sum((raw + z) & 65535 in aims for z in range(-16, 17, 2))
-                        solid = sum(
-                            any(a[0] < 2 for a in aims.get((raw + z) & 65535, ()))
-                            for z in range(-8, 9, 2)
-                        )
-                        score = (
-                            1.45 * ref.quality
-                            + risk
-                            + extra * 1.7
-                            + (letter != kb.first) * 0.35
-                            - 0.27 * coverage
-                            - 0.35 * solid
-                        )
-                        t = Timing(x, n, letter, w.mode, extra, op=w.op)
-                        try:
-                            keys(p, t)
-                        except ValueError:
-                            continue
-                        evidence = WindowEvidence(
-                            "fresh",
-                            (),
-                            raw,
-                            w.delta,
-                            w.aim,
-                            f"{w.seed:04X}",
-                            support=(coverage, solid, ref.components),
-                        )
-                        pool.append(
-                            Candidate(t, target, round(score, 4), "reachable_table", evidence)
-                        )
-                    if extra:
-                        break
-    return tuple(sorted(pool, key=lambda c: (c.merit, c.timing.f2)))
+from .centered import centered_options
+from .model import public_model, seed_delta
+from .plan import WindowEvidence, keys
+from .timing import BASE, keyboard, number, signed
+from .window_grid import _geometry, _initial, _windows
 
 
 def _fits(row):
@@ -173,7 +38,9 @@ def _fits(row):
             * (0.66 if not u else 0.19)
             * (0.72 if not m.interval else 0.16)
         )
-        weights[delta, u, m.interval, m.title, gap] += prior * exp(-abs(m.residual) / 10)
+        weights[delta, u, m.interval, m.title, gap] += prior * exp(
+            -abs(m.residual) / 10
+        )
     total = sum(weights.values())
     return {key: v / total for key, v in weights.items()}
 
@@ -294,7 +161,7 @@ def _fresh_options(fresh, rows, fits, used, seen):
         yield Candidate(trial, c.predicted, round(merit, 5), "table_realign", detail)
 
 
-def window_search(goal, player, rows=(), *, limit=3, rejected=()):
+def window_search(goal, player, rows=(), *, limit=3, rejected=(), prefer_center=False):
     """Return new title timings from a verified ledger, including rejected timings in the exclusion set.
 
     The experimental mode does not silently mix in a different search algorithm
@@ -323,6 +190,8 @@ def window_search(goal, player, rows=(), *, limit=3, rejected=()):
         and not r.timing.story
         and r.timing.head != "openB"
     ]
+    if prefer_center:
+        return centered_options(target, p, sample, used, seen, limit)
     fits = {r: _fits(r) for r in sample}
     proposals = chain(
         _fresh_options(_initial(target, p), sample, fits, used, seen),
