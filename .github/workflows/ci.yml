@@ -42,6 +42,14 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r requirements-pyside6.txt -r requirements-pyside-preview.txt
 
+      - name: Test offline TID clock
+        if: matrix.backend == 170
+        shell: pwsh
+        run: |
+          rustc --edition=2024 --test -D warnings tools/tid_clock/main.rs -o "$env:RUNNER_TEMP/clock-tests.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/clock-tests.exe"
+
       - name: Compile Python sources
         run: >-
           python -m py_compile
@@ -224,6 +232,7 @@ jobs:
           tests.test_tid_rng137
           tests.test_tid_inverse
           tests.test_tid_controls
+          tests.test_tid_clock
           tests.test_tid_bootstrap
           tests.test_tid_bootstrap_test_script
           tests.test_tid_calibration
