@@ -67,6 +67,35 @@ def coarse(row, target, model, prior=()):
                          options[1][0], step, "neutral estimate only"))
 
 
+def corrected_siblings(rows, target, model):
+    """Test an earlier slipped pair again at a deadline that rescued its sibling."""
+    for i, good in enumerate(rows):
+        t = good.timing
+        if not (t.begin or t.end) or abs(signed(good.actual-target)) > 10:
+            continue
+        before = replace(t, begin=0, end=0)
+        for j in range(i-1, -1, -1):
+            old = rows[j]
+            if old.player != good.player or old.home != good.home or old.timing != before:
+                continue
+            match = next((c for c in coarse(old, target, model, rows[:j]) if c.timing == t), None)
+            if not match:
+                continue
+            for k, other in enumerate(rows):
+                if (other.player != good.player or other.home != good.home
+                        or other.timing.neutral() != before.neutral() or other.timing == before
+                        or abs(signed(other.actual-old.actual)) > 24):
+                    continue
+                for peer in coarse(other, target, model, rows[:k]):
+                    if (peer.timing.begin, peer.timing.end) != (t.begin, t.end):
+                        continue
+                    estimate = (good.actual + signed(other.actual-old.actual)) % 65536
+                    if abs(signed(estimate-target)) <= 4:
+                        yield Candidate(peer.timing, estimate, -1, "corrected_sibling",
+                                        (old.source, good.source, other.source, match.evidence[2:4]))
+            break
+
+
 def menu_trials(rows, target, model):
     """Try a separate story clock. A probe's number is a comparison baseline."""
     if len(rows) < 2:

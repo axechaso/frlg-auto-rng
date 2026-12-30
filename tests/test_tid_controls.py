@@ -1,10 +1,10 @@
 from dataclasses import replace
 import unittest
 
-from automation.tid_inverse.calibration import boxes, coarse, menu_trials, transfers
+from automation.tid_inverse.calibration import boxes, coarse, corrected_siblings, menu_trials, transfers
 from automation.tid_inverse.model import public_model
 from automation.tid_inverse.plan import describe
-from automation.tid_inverse.search import effect_table, search
+from automation.tid_inverse.search import effect_table, search, _measured_probe, _controls, _realign_title
 from automation.tid_inverse.timing import Player, Reading, Timing
 
 
@@ -58,6 +58,76 @@ class CardControls(unittest.TestCase):
         self.assertEqual(result.evidence[:4], (1200, (0, 2), 2, 4))
         self.assertFalse(list(transfers(rows, self.goal)))
         self.assertFalse(list(boxes(rows[:-2]+[replace(rows[3], home=1250)], self.goal)))
+
+    def test_parallel_slip_requires_a_corroborated_recovery(self):
+        other = replace(self.full, head="24/A/2", tail="-")
+        rows = [self.row(other, 37841, "another"),
+                self.row(self.full, 37842, "before"),
+                self.row(replace(self.full, end=-4), self.goal+1, "after")]
+        def proposals(history):
+            return list(corrected_siblings(history, self.goal, public_model()))
+        choice, = proposals(rows)
+        self.assertEqual((choice.timing, choice.predicted), (replace(other, end=-4), self.goal))
+        self.assertEqual(choice.evidence[:3], ("before", "after", "another"))
+        self.assertFalse(proposals(rows[:-1]))
+        for change in [dict(actual=37890), dict(home=1250), dict(player=Player("BC", "female")),
+                       dict(timing=replace(other, story=3))]:
+            self.assertFalse(proposals([replace(rows[0], **change), *rows[1:]]))
+        self.assertFalse(proposals([*rows[:2], replace(rows[2], actual=self.goal+18)]))
+        self.assertFalse(proposals([*rows[:2], replace(rows[2], timing=replace(self.full, end=4))]))
+
+    def test_measured_probe_keeps_support_and_conflicting_phase(self):
+        model = public_model()
+        t = Timing(2930, 337, 90, "short")
+        def options(t, value):
+            return list(_measured_probe(t, self.p, model, 1, value, 1))
+        choices = options(t, 65531)
+        c, = [c for c in choices if c.timing.tail == "24/START/3"]
+        self.assertEqual(c.evidence[:6], (65531, 6, "tail", "24/START/3", 10, 10))
+        self.assertEqual(c.evidence[-2:], (True, True))
+        self.assertFalse(describe(self.p, 1, c)["verified_run"])
+        self.assertFalse(options(replace(t, extra=1), 65531))
+        other = replace(t, f1=2694, f2=635)
+        pooled, = options(other, 65531)
+        self.assertFalse(pooled.evidence[-1])
+        self.assertEqual(pooled.evidence[4:6], (10, 10))
+        self.assertFalse(options(replace(t, f2=1234), 65531))
+        self.assertFalse(options(t, 65524))
+
+    def test_no_target_cherry_picking_or_adding_two_unknown_shifts(self):
+        model = public_model()
+        t = Timing(2734, 435, 90)
+        options = list(_controls(t, self.p, model, {}, 1200, True))
+        self.assertTrue(options)
+        for opt, shift, _, evidence in options:
+            borrowed = [s for s in evidence if isinstance(s, tuple) and s[0] == "cross_position"]
+            self.assertLessEqual(len(borrowed), 1)
+            if borrowed and (opt.head == "-" or (opt.tail == "-" and not opt.width)):
+                self.assertEqual(shift, borrowed[0][3][0][0])
+        self.assertFalse(any(o.head == "23/START/3" and o.width == 23
+                             for o, *_ in options))
+        # Once observed, even an unknown head contributes zero additional
+        # shift to the card when we only change the other side.
+        observed = replace(t, head="hold24")
+        opts = list(_controls(observed, self.p, model, {}, 1200, True))
+        self.assertTrue(all(o.head == "hold24" and e[0] == "on_card" for o, _, _, e in opts))
+        self.assertTrue(any(o.tail == "24/START/3" and delta == 6 for o, delta, _, _ in opts))
+
+    def test_recover_then_adjust_title_only(self):
+        a = Timing(2930, 337, 109, "short", tail="24/START/3")
+        player = Player("WV", "male")
+        model = public_model()
+        target = model.estimate(player, a).value
+        anchor = model.estimate(player, replace(a, f1=a.f1+1, f2=a.f2-1)).value
+        first = Reading(player, a, anchor, "a", 1200)
+        second = Reading(player, replace(a,begin=-7,end=7), (target+64)%65536, "b", 1200)
+        def move(r):
+            return list(_realign_title(target,player,[first,r],model))
+        result, = move(second)
+        self.assertEqual(result.timing, replace(second.timing,op=32363))
+        self.assertFalse(move(replace(second,home=1250)))
+        self.assertFalse(move(replace(second,actual=target)))
+        self.assertFalse(move(replace(second,timing=replace(a,begin=7,end=-7))))
 
     def test_wraparound_and_identity(self):
         t = replace(self.full, story=-3, end=-4)

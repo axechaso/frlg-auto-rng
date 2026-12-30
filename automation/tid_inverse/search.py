@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 from itertools import product
 
-from .calibration import Candidate, boxes, coarse, menu_trials, rank, transfers
+from .calibration import Candidate, boxes, coarse, corrected_siblings, menu_trials, rank, transfers
 from .model import EXTRA, public_model, seed_delta, tail_key
 from .timing import BASE, TAPS, ENTRY_HOLDS, Timing, keyboard, number, page_jump, signed
 
@@ -111,6 +111,12 @@ def effect_table(rows):
 def _controls(t, player, model, learned, home, probes):
     left, right = [], []
     for side, dest in (("head", left), ("tail", right)):
+        current = (t.head, 0) if side == "head" else (t.tail, t.width)
+        if current != (BASE, 0):
+            # The observed TID already includes this input. Its isolated
+            # effect need not be known to try one tap at the other end.
+            dest.append((*current, 0, 0, "on_card"))
+            continue
         actions = [(BASE, 0), *((k, 0) for k in TAPS)]
         if side == "head":
             actions += [(k,0) for k in ENTRY_HOLDS]
@@ -133,10 +139,15 @@ def _controls(t, player, model, learned, home, probes):
                 # Competing modes remain hypotheses. One button plan can have
                 # several outcomes, so don't pick the most convenient delta.
                 ranks = pool.most_common()
-                for rank, (shift, count) in enumerate(ranks):
-                    dest.append((action, width, shift, 4 + 2*rank + (len(ranks) > 1),
-                                 ("cross_position", count, sum(pool.values()), tuple(ranks))))
+                shift, count = ranks[0]
+                if len(ranks) > 1 and count == ranks[1][1]:
+                    continue
+                dest.append((action, width, shift, 4 + 3*(1-count/sum(pool.values())) + (count<3)*4,
+                             ("cross_position", count, sum(pool.values()), tuple(ranks))))
     for (a, _, dh, ah, sh), (b, width, dt, at, st) in product(left, right):
+        if (isinstance(sh, tuple) and sh[0] == "cross_position" and
+                isinstance(st, tuple) and st[0] == "cross_position"):
+            continue
         new = replace(t, head=a, tail=b, width=width)
         yield new, dh + dt, ah + at, (sh, st)
 
@@ -176,26 +187,6 @@ def _on_card(goal, player, rows, model, learned):
         for opt, shift, risk, support in _controls(t, player, model, learned, r.home, True):
             if opt == t or opt in seen:
                 continue
-            if t.head != BASE and opt.head != t.head:
-                continue
-            if (t.tail != BASE or t.width) and (t.tail, t.width) != (opt.tail, opt.width):
-                continue
-            if t.head != BASE or t.tail != BASE or t.width:
-                # Charge only for the newly added control. The existing
-                # action's effect already appears on the card.
-                if t.head != BASE:
-                    shift, detail = model.effect(x, n, "tail", opt.tail, opt.width)
-                    side, action = "tail", (opt.tail, opt.width)
-                else:
-                    shift, detail = model.effect(x, n, "head", opt.head)
-                    side, action = "head", (opt.head, 0)
-                local = learned.get((player, position(t, side), side, action, r.home))
-                if local:
-                    shift, detail = local[0], ("local_pair", *local[1:])
-                if shift is None:
-                    continue
-                risk = 0 if local else 6
-                support = (detail,)
             residual = signed(error + shift)
             if abs(residual) < abs(error):
                 yield Candidate(opt, (r.actual + shift) % 65536,
@@ -252,6 +243,35 @@ def _rectangles(goal, player, rows):
                     yield Candidate(opt,value,2+abs(signed(value-goal))*2,"paired_endpoints",proof)
 
 
+def _measured_probe(t, player, model, goal, value, quality):
+    """Explore another pair of measured endpoints after local controls stall.
+
+    Both table phases must have direct support. A pooled control is a proposal
+    only. Preserve the support counts, including all conflicting outcomes.
+    """
+    pos = tail_key(t.f1, t.f2)
+    exact_phase = bool(model.phase.get(pos))
+    if t.f1 not in model.ms or t.extra or (not exact_phase and pos[1] not in model.mh):
+        return
+    shift = signed(goal-value)
+    for side in ("tail", "head"):
+        for tap in TAPS:
+            measured, why = model.effect(t.f1, t.f2, side, tap, allow_prior=False)
+            pool = model.pool.get((side, tap) if side == "head" else (side, tap, 0))
+            if not pool or (measured is not None and measured != shift):
+                continue
+            votes, count = pool[shift], sum(pool.values())
+            if not votes or (measured is None and (votes < 3 or votes*2 < count)):
+                continue
+            opt = replace(t, **{side:tap})
+            if not exact_phase and (votes != count or votes < 5):
+                continue
+            mixed = len(model.phase.get(pos, ())) > 1
+            cost = 4 + quality + 3*(1-votes/count) + mixed + (measured is None) + (not exact_phase)
+            yield Candidate(opt, goal, cost, "measured_endpoint_probe",
+                            (value, shift, side, tap, votes, count, why, mixed, exact_phase))
+
+
 def _neighbor(goal, player, row, model):
     t = row.timing
     if abs(signed(row.actual - goal)) < 250:
@@ -280,6 +300,26 @@ def _neighbor(goal, player, row, model):
                             "adjacent_hypothesis", (row.source, dx, dn, value, gap))
 
 
+def _realign_title(goal, player, rows, model):
+    """A coarse move closed a large gap but did not reach the tap range.
+
+    Test the earlier title clock once, preserving the revised naming route.
+    This is a probe, not an estimate of the console seed.
+    """
+    if player.reference or len(rows) < 2:
+        return
+    previous, last = rows[-2:]
+    gap = abs(signed(last.actual-goal))
+    if (last.timing.op != 32371 or previous.home != last.home
+            or not 32 < gap <= 250 or abs(signed(previous.actual-goal)) < 4096):
+        return
+    for c in _neighbor(goal, player, previous, model):
+        if c.timing != last.timing or abs(c.error(goal)) > 15:
+            continue
+        yield Candidate(replace(last.timing, op=32363), c.predicted, 2,
+                        "title_after_recovery_probe", (previous.source, last.source, gap, -8))
+
+
 def search(goal, player, history=(), *, limit=6, model=None):
     target = number(goal)
     if not 1 <= limit <= 100:
@@ -306,7 +346,8 @@ def search(goal, player, history=(), *, limit=6, model=None):
     if rows:
         if not player.reference:
             for stream in (coarse(rows[-1],target,model,rows[:-1]), menu_trials(rows,target,model),
-                           boxes(rows,target), transfers(rows,target)):
+                           boxes(rows,target), transfers(rows,target), corrected_siblings(rows,target,model),
+                           _realign_title(target,player,rows,model)):
                 for c in stream:
                     offer(c)
         if abs(signed(rows[-1].actual-target))>=4096:
@@ -327,6 +368,8 @@ def search(goal, player, history=(), *, limit=6, model=None):
                     offer(Candidate(replace(t,op=32363),nominal.value,11,
                                     "title_alignment_probe",(last.source,)))
     closest = []
+    tried = {(r.timing.f1, r.timing.f2) for r in rows}
+    explore = not player.reference and len(rows) >= 4 and len(tried) <= 3
     for x, n, letter, mode, extra, raw, quality in bases(player, model):
         distance = abs(signed(raw - target))
         if distance > 36:
@@ -336,6 +379,9 @@ def search(goal, player, history=(), *, limit=6, model=None):
                 del closest[limit:]
             continue
         t = Timing(x, n, letter, mode, extra)
+        if explore and (x,n) not in tried and 0 < distance <= 16:
+            for c in _measured_probe(t, player, model, target, raw, quality):
+                offer(c)
         cost = (12 + quality + (mode != "long") * 2 + extra * 1.25
                 + (t.letter != keyboard(player).first) * 0.25)
         for opt, shift, risk, evidence in _controls(t, player, model, learned,
