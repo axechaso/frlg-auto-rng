@@ -222,6 +222,7 @@ jobs:
           tests.test_location_picker
           tests.test_compute_regressions
           tests.test_tid_rng137
+          tests.test_tid_inverse
           tests.test_tid_bootstrap
           tests.test_tid_bootstrap_test_script
           tests.test_tid_calibration
