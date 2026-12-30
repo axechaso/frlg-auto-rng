@@ -19,17 +19,21 @@ def main():
     action.add_argument("--tid")
     action.add_argument("--coverage", action="store_true")
     cli.add_argument("--limit", type=int, default=3)
+    cli.add_argument("--easycon",action="store_true",help="仅返回 NS1 英文火红有档母版可执行的取名时序")
     cli.add_argument("--cards",help="已确认的双读结果 JSONL，仅供离线选点")
     args = cli.parse_args()
     try:
         p = Player(args.name, args.gender, args.device)
         if args.coverage:
+            if args.easycon:
+                cli.error("全表覆盖不代表母版可执行覆盖，请用 --tid 与 --easycon 查询")
             if args.cards:
                 cli.error("覆盖统计不混入历史读卡")
             out = coverage(p)
         else:
             history=read_cards(args.cards) if args.cards else ()
-            out = [describe(p, args.tid, c) for c in search(args.tid, p, history, limit=args.limit)]
+            out = [describe(p, args.tid, c) for c in search(args.tid, p, history, limit=args.limit,
+                                                          easycon=args.easycon)]
             matching = [r for r in history if r.player == p]
             if matching:
                 out[0]["last_card_fit"] = describe_slips(matching[-1], public_model())

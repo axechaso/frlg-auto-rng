@@ -80,7 +80,8 @@ class ClockTests(unittest.TestCase):
     def test_frozen_plan_drift(self):
         trial = dict(name="AC", gender="female", device="ns1-fr-en", schedule=asdict(self.t),
                      profile="fr_en_ns1_retail", seed=None, inverse_version=1, card_loop={"rounds": 1})
-        req = dict(op_fixed_delay=30600, op_correction=-28, op_target_frame=3888, nx_model=1)
+        req = dict(op_fixed_delay=30600, op_correction=-28, op_target_frame=3888, nx_model=1,
+                   f2_fixed_delay=4250, f2_target_frame=534)
         plan = dict(tid_finder_trial=trial, tid_request=req, tid_no_save_bootstrap=False)
         markers = ["# FinderBoot $Finder启动 0 A 50", "$OP目标帧 = 3888", "$OP脚本固定延迟 = 30600",
                    "$OP修正 = -28", "$Finder取名 = $Finder标题 + 61750", "$末段修正 = 0"]
@@ -103,6 +104,8 @@ class ClockTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Engine.name(None, None, project, origin=1, entry_us=50000, gate=lambda:False)
             for d, k, value in ((plan, "tid_no_save_bootstrap", True), (req, "nx_model", 2),
+                                (req, "f2_fixed_delay", 4200), (req, "f2_target_frame", 520),
+                                (trial["schedule"], "f2", 255),
                                 (trial["schedule"], "op", 32364), (trial, "gender", "male"),
                                 (trial["card_loop"], "rounds", 2), (trial, "seed", 0)):
                 before, d[k] = d[k], value

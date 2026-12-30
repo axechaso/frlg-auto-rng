@@ -20,6 +20,12 @@ TAPS = {"22/START/4": (367, "PLUS", 67), "23/START/3": (383, "PLUS", 50),
 WIDTHS = {0: 50, 1: 67, 2: 83, 5: 133, 6: 150, 23: 433}
 ENTRY_HOLDS = {"hold4": 67, "hold23": 383, "hold24": 400, "hold25": 417}
 
+# The English NS1 saved-game template checks the fixed wait in 120 Hz
+# counters before sending any input. Round up there, then convert to VBs.
+EN_SAVED_F2_MS = 4250
+EN_SAVED_F2_TICKS = (EN_SAVED_F2_MS * 750009 + 6249999) // 6250000
+EN_SAVED_F2_MIN = (EN_SAVED_F2_TICKS + 1) // 2
+
 
 def number(value):
     if type(value) is int and 0 <= value <= 65535:
@@ -94,6 +100,10 @@ class Keyboard:
 
     def minimum(self, letter, extra=0):
         return max(180, self.ok(letter) + extra * 40 + 50)
+
+    def saved_minimum(self, letter, extra=0):
+        """First legal F2 for this exact input path in the NS1 English template."""
+        return max(EN_SAVED_F2_MIN, self.minimum(letter, extra))
 
 
 @lru_cache(maxsize=256)

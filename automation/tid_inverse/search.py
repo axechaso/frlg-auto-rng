@@ -9,7 +9,8 @@ from .calibration import Candidate, boxes, coarse, corrected_siblings, menu_tria
 from .model import EXTRA, public_model, seed_delta, tail_key
 from .slips import (consistent_clock, corrections, delay_alignment, delay_probe, fine_probe,
                     isolated_retry, open_key_probe, title_risk)
-from .timing import BASE, TAPS, ENTRY_HOLDS, Timing, keyboard, number, page_jump, signed
+from .timing import (BASE, TAPS, ENTRY_HOLDS, EN_SAVED_F2_MIN, Timing, keyboard,
+                     number, page_jump, signed)
 
 
 def bases(player, model):
@@ -88,7 +89,7 @@ def _static_effects(model):
     return tuple(groups)
 
 
-def _initial(index, target, model, limit):
+def _initial(index, target, model, limit, floor):
     """Rank static paths before constructing Timing objects for the winners."""
     heads,tails = _static_effects(model)
     neutral = ((BASE,0,0),)
@@ -100,6 +101,8 @@ def _initial(index, target, model, limit):
         for code in index.special.get(raw, ()):
             row = index.unpack(code,raw)
             x,n,letter,mode,extra,_,quality = row
+            if n < floor:
+                continue
             cost = 12 + quality + (mode!="long")*2 + extra*1.25 + (letter!=index.first)*.25
             left = heads.get(x,neutral)
             right = tails.get(tail_key(x,n),neutral)
@@ -121,6 +124,8 @@ def _initial(index, target, model, limit):
             for code in index.buckets[raw] or ():
                 row = index.unpack(code,raw)
                 x,n,letter,mode,extra,_,quality = row
+                if n < floor:
+                    continue
                 if x in heads or tail_key(x,n) in tails:
                     continue
                 cost = 12+quality+(mode!="long")*2+extra*1.25+(letter!=index.first)*.25
@@ -604,8 +609,14 @@ def _title_alignment(goal, player, rows, model):
                         "title_alignment_probe", (row.source,))
 
 
-def search(goal, player, history=(), *, limit=6, model=None, indexed=True):
+def search(goal, player, history=(), *, limit=6, model=None, indexed=True, easycon=False):
     target = number(goal)
+    if easycon and (player.reference or player.device != "ns1-fr-en"):
+        raise ValueError("仅支持 NS1 英文火红有档母版")
+    # bases() already enforces the per-name, letter and page budget.
+    # Exclude values below the template's own floor before truncating the
+    # ranking. Never clamp the requested F2, as that changes the prediction.
+    floor = EN_SAVED_F2_MIN if easycon else 0
     if not 1 <= limit <= 100:
         raise ValueError("invalid candidate count")
     model = model or public_model()
@@ -614,7 +625,7 @@ def search(goal, player, history=(), *, limit=6, model=None, indexed=True):
         raise ValueError("duplicate card receipt")
     table = _paths(player, model) if indexed and model is public_model() else None
     if table and not rows:
-        initial = _initial(table, target, model, limit)
+        initial = _initial(table, target, model, limit, floor)
         if initial is not None:
             for c in initial:
                 c.timing.validate(player)
@@ -625,6 +636,8 @@ def search(goal, player, history=(), *, limit=6, model=None, indexed=True):
     candidates = {}
 
     def offer(c):
+        if easycon and c.timing.f2 < keyboard(player).saved_minimum(c.timing.letter, c.timing.extra):
+            return
         if c.timing in seen and c.origin not in ("previous_card", "repeat_for_alignment", "isolated_interval_recheck",
                                                 "menu_clock_recheck", "exit_clock_recheck"):
             return
@@ -675,6 +688,8 @@ def search(goal, player, history=(), *, limit=6, model=None, indexed=True):
     home = rows[-1].home if rows else 0
     local = {(pos,side) for who,pos,side,_,h in learned if who==player and h==home}
     for x, n, letter, mode, extra, raw, quality in (table.near(target) if table else bases(player, model)):
+        if n < floor:
+            continue
         distance = abs(signed(raw - target))
         if distance > 36:
             if len(closest) < limit or distance < closest[-1][0]:
@@ -707,7 +722,7 @@ def search(goal, player, history=(), *, limit=6, model=None, indexed=True):
         offer(Candidate(Timing(x, n, l, mode, extra), value, 20 + quality + delta*3, "nearest_probe"))
     result = sorted(candidates.values(), key=lambda c: rank(c, target))[:limit]
     if table and (len(result) < limit or rank(result[-1],target)[0] >= 131):
-        return search(target, player, rows, limit=limit, model=model, indexed=False)
+        return search(target, player, rows, limit=limit, model=model, indexed=False, easycon=easycon)
     if not result:
         raise ValueError("无新的可执行参数，保留现有记录")
     for c in result:

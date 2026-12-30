@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 from automation.tid_inverse.plan import keys
-from automation.tid_inverse.timing import Player, Timing, TITLE, ms
+from automation.tid_inverse.timing import Player, Timing, TITLE, ms, keyboard, EN_SAVED_F2_MS
 
 # Import the existing byte codec alone. easycon.__init__ loads the camera and
 # serial stack, which are intentionally absent here.
@@ -62,8 +62,13 @@ def verified_round(project: Path):
         raise ValueError("expected one visual-only inverse round with an existing save")
     t = Timing(**trial["schedule"])
     p = Player(trial["name"], trial["gender"], trial["device"])
+    if t.f2 < keyboard(p).saved_minimum(t.letter, t.extra):
+        raise ValueError("F2 is too short for the saved-game template or name path")
     text = src.decode("utf-8-sig").replace("\r\n", "\n")
     req = plan["tid_request"]
+    if (req.get("f2_fixed_delay") != EN_SAVED_F2_MS or
+            req.get("f2_target_frame") != 2*t.f2):
+        raise ValueError("unsupported F2 delay or inconsistent F2 target")
     # The original English OP fields are in 120 Hz UI units. Do not use
     # ms(), which takes the 60 Hz nominal game-frame coordinate.
     fixed = req["op_fixed_delay"]
