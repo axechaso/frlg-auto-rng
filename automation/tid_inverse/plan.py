@@ -79,7 +79,8 @@ def describe(player, goal, candidate):
                 origin=candidate.origin, evidence=candidate.evidence, verified_run=False)
     if not player.reference:
         left, nav, right = keys(player, t)
-        data.update(title=[t.op, *TITLE[t.mode]], name_after_title_ms=ms(t.f1+886)+t.begin,
+        data.update(title=[t.op, *TITLE[t.mode]], menu_after_title_ms=6767+t.story,
+                    guide_after_title_ms=7767+t.story, name_after_title_ms=ms(t.f1+886)+t.begin,
                     entry=left, navigation=nav, exit=[[at+t.end, k, w] for at,k,w in right],
                     select_frames=[round(at*.06) for at,k,w in nav if k=="MINUS"],
                     easycon_frames=[t.f1*2, t.f2*2])

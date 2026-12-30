@@ -1,22 +1,11 @@
 """Search declared timing paths and rank prospective tests. No seed is read."""
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from itertools import product
 
+from .calibration import Candidate, boxes, coarse, menu_trials, rank, transfers
 from .model import EXTRA, public_model, seed_delta, tail_key
 from .timing import BASE, TAPS, ENTRY_HOLDS, Timing, keyboard, number, page_jump, signed
-
-
-@dataclass(frozen=True)
-class Candidate:
-    timing: Timing
-    predicted: int
-    merit: float
-    origin: str
-    evidence: tuple = ()
-
-    def error(self, target):
-        return signed(self.predicted - number(target))
 
 
 def bases(player, model):
@@ -89,7 +78,7 @@ def coverage(player, model=None):
 
 
 def position(t, side):
-    shared = (t.op, t.mode, t.begin)
+    shared = (t.op, t.mode, t.begin, t.story)
     if side == "head":
         return shared + (t.f1,)
     return shared + (tail_key(t.f1, t.f2), t.letter, t.extra, t.end)
@@ -235,7 +224,7 @@ def _rectangles(goal, player, rows):
         if t.neutral()!=t:
             continue
         # Same F1 phase preserves the switch-animation branch at a given y.
-        shared = (t.f1 % 8,t.op,t.mode,t.begin,t.end,t.letter,t.extra,r.home)
+        shared = (t.f1 % 8,t.op,t.mode,t.begin,t.end,t.story,t.letter,t.extra,r.home)
         groups[shared][t.f1,t.f1+t.f2].append(r)
     for cells in groups.values():
         solid = {key:v[0] for key,v in cells.items() if len({r.actual for r in v})==1}
@@ -304,10 +293,10 @@ def search(goal, player, history=(), *, limit=6, model=None):
     candidates = {}
 
     def offer(c):
-        if c.timing in seen and c.origin not in ("previous_card", "repeat_for_alignment"):
+        if c.timing in seen and c.origin not in ("previous_card", "repeat_for_alignment", "menu_clock_recheck"):
             return
         previous = candidates.get(c.timing)
-        if previous is None or c.merit < previous.merit:
+        if previous is None or rank(c,target) < rank(previous,target):
             candidates[c.timing] = c
 
     for c in _on_card(target, player, rows, model, learned):
@@ -315,8 +304,14 @@ def search(goal, player, history=(), *, limit=6, model=None):
     for c in _rectangles(target, player, rows):
         offer(c)
     if rows:
-        for c in _neighbor(target, player, rows[-1], model):
-            offer(c)
+        if not player.reference:
+            for stream in (coarse(rows[-1],target,model), menu_trials(rows,target,model),
+                           boxes(rows,target), transfers(rows,target)):
+                for c in stream:
+                    offer(c)
+        if abs(signed(rows[-1].actual-target))>=4096:
+            for c in _neighbor(target, player, rows[-1], model):
+                offer(c)
         last=rows[-1]
         if abs(signed(last.actual-target))>250 and not any(
                 c.origin=="adjacent_hypothesis" for c in candidates.values()):
@@ -353,7 +348,7 @@ def search(goal, player, history=(), *, limit=6, model=None):
                             "table" if opt == t else "table_contrast", (raw, shift, evidence)))
     for delta, x, n, l, mode, extra, value, quality in closest:
         offer(Candidate(Timing(x, n, l, mode, extra), value, 20 + quality + delta*3, "nearest_probe"))
-    result = sorted(candidates.values(), key=lambda c: (c.merit, abs(c.error(target)), c.timing.f2))[:limit]
+    result = sorted(candidates.values(), key=lambda c: rank(c, target))[:limit]
     if not result:
         raise ValueError("无新的可执行参数，保留现有记录")
     for c in result:

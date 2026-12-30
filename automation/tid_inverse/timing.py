@@ -127,6 +127,8 @@ class Timing:
     op: int = 32371
     begin: int = 0
     end: int = 0
+    # Whole new-game/dialogue block only. Title and naming have their own deadlines.
+    story: int = 0
 
     def validate(self, player):
         kb = keyboard(player)
@@ -138,7 +140,9 @@ class Timing:
                 or self.head not in (BASE, *TAPS, *ENTRY_HOLDS) or self.tail not in (BASE, *TAPS)
                 or self.width not in WIDTHS or self.width and self.tail != BASE
                 or self.mode not in player.seeds or not 32330 <= self.op <= 32460
-                or abs(self.begin) > 10 or abs(self.end) > 8):
+                or abs(self.begin) > 10 or abs(self.end) > 8
+                or type(self.story) is not int or self.story not in (-6, -3, 0, 3, 6)
+                or (player.reference and self.story)):
             raise ValueError("时序、姓名或按键范围无效")
 
     def neutral(self):
