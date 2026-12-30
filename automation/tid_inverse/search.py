@@ -1,0 +1,361 @@
+"""Search declared timing paths and rank prospective tests. No seed is read."""
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
+from itertools import product
+
+from .model import EXTRA, public_model, seed_delta, tail_key
+from .timing import BASE, TAPS, ENTRY_HOLDS, Timing, keyboard, number, page_jump, signed
+
+
+@dataclass(frozen=True)
+class Candidate:
+    timing: Timing
+    predicted: int
+    merit: float
+    origin: str
+    evidence: tuple = ()
+
+    def error(self, target):
+        return signed(self.predicted - number(target))
+
+
+def bases(player, model):
+    """Enumerate all legal frame pairs, not the 65536 targets for each pair."""
+    kb = keyboard(player)
+    minimum = kb.minimum(kb.first)
+    totals = sorted(model.h)
+    if not player.reference:
+        totals += sorted(EXTRA)
+    letter_map = defaultdict(set)
+    for pos, letter in model.letters:
+        if kb.first <= letter <= kb.first + 8:
+            letter_map[pos].add(letter)
+    for x in sorted(model.s):
+        modes = []
+        for mode, seed in player.seeds.items():
+            try:
+                modes.append((mode, seed_delta(x, seed, player.gender, player.k)))
+            except ValueError:
+                continue  # no inferred full-length or shortcut cost
+        if not modes:
+            continue
+        for y in totals:
+            n = y - x
+            if n < minimum or n > 1600:
+                continue
+            # The initial letter is a soft preference, never a mod-9 exclusion.
+            times = {kb.first} | letter_map.get(tail_key(x, n), set())
+            for letter in sorted(times):
+                if n < kb.minimum(letter):
+                    continue
+                ref = model.base(x, n, 0x2CD5, "male", 1240, kb.pages, letter,
+                                 extended=not player.reference)
+                change = page_jump(n, kb.pages)
+                variants = [(0, 0)]
+                if n % 2 and not player.reference:
+                    for extra in range(1, 4):
+                        if kb.minimum(letter, extra) > n:
+                            break
+                        d = page_jump(n, kb.pages + extra) - change
+                        if d:
+                            variants.append((extra, d))
+                            break
+                for extra, adjustment in variants:
+                    value = ref.value + adjustment
+                    penalty = ref.quality + (2 if adjustment > 0 else -2 if adjustment < 0 else 0)
+                    for mode, delta in modes:
+                        yield x, n, letter, mode, extra, (value + delta) % 65536, penalty
+
+
+def coverage(player, model=None):
+    """Coverage of predicted numbers, not an accuracy metric."""
+    count = 0
+    seen = bytearray(65536)
+    single = bytearray(65536)
+    plain = bytearray(65536)
+    for x, n, l, mode, extra, value, _ in bases(player, model or public_model()):
+        count += 1
+        seen[value] = 1
+        if not extra:
+            plain[value] = 1
+            if mode == "long":
+                single[value] = 1
+    if not count:
+        raise ValueError("no valid name window")
+    found = [i for i, val in enumerate(seen) if val]
+    gap = max(b - a for a, b in zip(found, found[1:] + [found[0] + 65536]))
+    return dict(paths=count, nominal_single=sum(single), without_extra=sum(plain),
+                distinct=len(found), worst_nearest=gap // 2)
+
+
+def position(t, side):
+    shared = (t.op, t.mode, t.begin)
+    if side == "head":
+        return shared + (t.f1,)
+    return shared + (tail_key(t.f1, t.f2), t.letter, t.extra, t.end)
+
+
+def effect_table(rows):
+    """Only paired within-identity runs can teach a new correction."""
+    pairs = defaultdict(list)
+    data = defaultdict(list)
+    for r in rows:
+        t = r.timing
+        for side in ("head", "tail"):
+            neutral = replace(t, head=BASE) if side == "head" else replace(t, tail=BASE, width=0)
+            pairs[r.player, neutral, side, r.home].append(r)
+    for (player, neutral, side, home), group in pairs.items():
+        bases_seen = [r for r in group if r.timing == neutral]
+        for r in group:
+            t = r.timing
+            if t == neutral:
+                continue
+            action = (t.head, 0) if side == "head" else (t.tail, t.width)
+            for prior in bases_seen:
+                delta = signed(r.actual - prior.actual)
+                data[player, position(t, side), side, action, home].append(
+                    (delta, prior.source, r.source))
+    return {key: values[0] for key, values in data.items()
+            if len({v[0] for v in values}) == 1 and abs(values[0][0]) <= 32}
+
+
+def _controls(t, player, model, learned, home, probes):
+    left, right = [], []
+    for side, dest in (("head", left), ("tail", right)):
+        actions = [(BASE, 0), *((k, 0) for k in TAPS)]
+        if side == "head":
+            actions += [(k,0) for k in ENTRY_HOLDS]
+        if side == "tail":
+            actions += [(BASE, 1), (BASE, 2), (BASE, 5), (BASE, 6), (BASE, 23)]
+        for action, width in actions:
+            key = player, position(t, side), side, (action, width), home
+            if key in learned:
+                v, a, b = learned[key]
+                dest.append((action, width, v, 0, ("local_pair", a, b)))
+                continue
+            v, why = model.effect(t.f1, t.f2, side, action, width, allow_prior=False)
+            if v is not None:
+                dest.append((action, width, v, 0 if why == "none" else 2, why))
+                continue
+            if not probes:
+                continue
+            pool = model.pool.get((side, action) if side == "head" else (side, action, width))
+            if pool:
+                # Competing modes remain hypotheses. One button plan can have
+                # several outcomes, so don't pick the most convenient delta.
+                ranks = pool.most_common()
+                for rank, (shift, count) in enumerate(ranks):
+                    dest.append((action, width, shift, 4 + 2*rank + (len(ranks) > 1),
+                                 ("cross_position", count, sum(pool.values()), tuple(ranks))))
+    for (a, _, dh, ah, sh), (b, width, dt, at, st) in product(left, right):
+        new = replace(t, head=a, tail=b, width=width)
+        yield new, dh + dt, ah + at, (sh, st)
+
+
+def _on_card(goal, player, rows, model, learned):
+    seen = Counter(r.timing for r in rows)
+    for r in reversed(rows):
+        t = r.timing
+        error = signed(r.actual - goal)
+        if not error:
+            # An old hit can seed a later request, but must not permanently
+            # force one timing after it starts missing again.
+            last = next(z for z in reversed(rows) if z.timing==t)
+            if last.actual==goal:
+                yield Candidate(t, r.actual, -100, "previous_card", (r.source,))
+            continue
+        x, n = t.f1, t.f2
+        if abs(error) > 250:
+            continue
+        # A seed contrast changes just the title. Keep offsets and keys fixed.
+        for mode, seed in player.seeds.items():
+            if mode == t.mode:
+                continue
+            try:
+                delta = (seed_delta(x, seed, player.gender, player.k)
+                         - seed_delta(x, player.seeds[t.mode], player.gender, player.k))
+            except ValueError:
+                continue
+            if abs(signed(error + delta)) < abs(error) and abs(signed(error + delta)) <= 15:
+                yield Candidate(replace(t, mode=mode), (r.actual + delta) % 65536,
+                                3 + abs(signed(error + delta))*2, "title_contrast", (r.source, delta))
+        if abs(error) > 32:
+            continue
+        if seen[t] == 1 and abs(error) <= 3:
+            yield Candidate(t, r.actual, 9 + abs(error), "repeat_for_alignment", (r.source,))
+        # Vary one endpoint or add two independent contrasts to a neutral base.
+        for opt, shift, risk, support in _controls(t, player, model, learned, r.home, True):
+            if opt == t or opt in seen:
+                continue
+            if t.head != BASE and opt.head != t.head:
+                continue
+            if (t.tail != BASE or t.width) and (t.tail, t.width) != (opt.tail, opt.width):
+                continue
+            if t.head != BASE or t.tail != BASE or t.width:
+                # Charge only for the newly added control. The existing
+                # action's effect already appears on the card.
+                if t.head != BASE:
+                    shift, detail = model.effect(x, n, "tail", opt.tail, opt.width)
+                    side, action = "tail", (opt.tail, opt.width)
+                else:
+                    shift, detail = model.effect(x, n, "head", opt.head)
+                    side, action = "head", (opt.head, 0)
+                local = learned.get((player, position(t, side), side, action, r.home))
+                if local:
+                    shift, detail = local[0], ("local_pair", *local[1:])
+                if shift is None:
+                    continue
+                risk = 0 if local else 6
+                support = (detail,)
+            residual = signed(error + shift)
+            if abs(residual) < abs(error):
+                yield Candidate(opt, (r.actual + shift) % 65536,
+                                risk + 2*abs(residual), "card_contrast", (r.source, shift, support))
+        kb = keyboard(player)
+        if abs(error)<=15 and t==t.neutral():
+            # No inferred cycle amount for a previously unseen hold duration.
+            for i,alt in enumerate([replace(t,width=1),replace(t,head="hold24"),
+                                    replace(t,width=2),replace(t,head="hold4")]):
+                if alt not in seen:
+                    yield Candidate(alt,r.actual,13+i+abs(error)/5,"width_probe",(r.source,))
+                    break
+        # The L window is position dependent, keep the card as a baseline.
+        for distance in (4, -4, 1):
+            alt = replace(t, letter=t.letter + distance)
+            if kb.first <= alt.letter <= kb.first+8 and kb.minimum(alt.letter, alt.extra) <= n:
+                yield Candidate(alt, r.actual, 11 + min(5, abs(error)), "letter_probe", (r.source,))
+
+
+def _rectangles(goal, player, rows):
+    """Complete a missing S/H pair using three independent clean positions."""
+    groups = defaultdict(lambda: defaultdict(list))
+    kb = keyboard(player)
+    for r in rows:
+        t = r.timing
+        if t.neutral()!=t:
+            continue
+        # Same F1 phase preserves the switch-animation branch at a given y.
+        shared = (t.f1 % 8,t.op,t.mode,t.begin,t.end,t.letter,t.extra,r.home)
+        groups[shared][t.f1,t.f1+t.f2].append(r)
+    for cells in groups.values():
+        solid = {key:v[0] for key,v in cells.items() if len({r.actual for r in v})==1}
+        starts = defaultdict(list)
+        ends = defaultdict(list)
+        for x,y in solid:
+            starts[x].append(y)
+            ends[y].append(x)
+        estimates = defaultdict(dict)
+        for (a,b),corner in solid.items():
+            for x in ends[b]:
+                for y in starts[a]:
+                    if (x,y) in cells or x==a or y==b:
+                        continue
+                    left,right=solid[x,b],solid[a,y]
+                    opt=replace(left.timing,f2=y-x)
+                    if y-x < kb.minimum(opt.letter,opt.extra) or y-x>1600:
+                        continue
+                    val=(left.actual+right.actual-corner.actual)%65536
+                    estimates[opt][val]=(left.source,right.source,corner.source)
+        for opt,possibilities in estimates.items():
+            if len(possibilities)==1:
+                value,proof=next(iter(possibilities.items()))
+                if abs(signed(value-goal))<=8:
+                    yield Candidate(opt,value,2+abs(signed(value-goal))*2,"paired_endpoints",proof)
+
+
+def _neighbor(goal, player, row, model):
+    t = row.timing
+    if abs(signed(row.actual - goal)) < 250:
+        return
+    tests = []
+    for dx, dn in product((-1, 0, 1), repeat=2):
+        try:
+            projected = model.estimate(player, replace(t, f1=t.f1 + dx, f2=t.f2 + dn))
+        except (KeyError, ValueError):
+            continue
+        tests.append((abs(signed(row.actual - projected.value)), dx, dn, projected.value))
+    if len(tests) < 2:
+        return
+    tests.sort()
+    gap, dx, dn, value = tests[0]
+    if gap > 100 or tests[1][0] - gap < 100 or (dx, dn) == (0, 0):
+        return
+    try:
+        base = model.estimate(player, t)
+    except (KeyError, ValueError):
+        return
+    for step in (7, 4):
+        alt = replace(t, begin=t.begin - dx*step, end=t.end - dn*step)
+        if abs(alt.begin) <= 10 and abs(alt.end) <= 8:
+            yield Candidate(alt, base.value, 4 if step == 7 else 8,
+                            "adjacent_hypothesis", (row.source, dx, dn, value, gap))
+
+
+def search(goal, player, history=(), *, limit=6, model=None):
+    target = number(goal)
+    if not 1 <= limit <= 100:
+        raise ValueError("invalid candidate count")
+    model = model or public_model()
+    rows = [r for r in history if r.player == player]
+    if len({r.source for r in rows}) != len(rows):
+        raise ValueError("duplicate card receipt")
+    seen = Counter(r.timing for r in rows)
+    learned = effect_table(rows)
+    candidates = {}
+
+    def offer(c):
+        if c.timing in seen and c.origin not in ("previous_card", "repeat_for_alignment"):
+            return
+        previous = candidates.get(c.timing)
+        if previous is None or c.merit < previous.merit:
+            candidates[c.timing] = c
+
+    for c in _on_card(target, player, rows, model, learned):
+        offer(c)
+    for c in _rectangles(target, player, rows):
+        offer(c)
+    if rows:
+        for c in _neighbor(target, player, rows[-1], model):
+            offer(c)
+        last=rows[-1]
+        if abs(signed(last.actual-target))>250 and not any(
+                c.origin=="adjacent_hypothesis" for c in candidates.values()):
+            # No unambiguous local edge match. Move the title once per
+            # pair instead of converting a large TID error to milliseconds.
+            t=last.timing
+            if t.op==32371 and t.mode=="long" and not t.begin and not t.end:
+                try:
+                    nominal=model.estimate(player,t)
+                except (KeyError,ValueError):
+                    nominal=None
+                if nominal and abs(signed(nominal.value-target))<=12:
+                    offer(Candidate(replace(t,op=32363),nominal.value,11,
+                                    "title_alignment_probe",(last.source,)))
+    closest = []
+    for x, n, letter, mode, extra, raw, quality in bases(player, model):
+        distance = abs(signed(raw - target))
+        if distance > 36:
+            if len(closest) < limit or distance < closest[-1][0]:
+                closest.append((distance, x, n, letter, mode, extra, raw, quality))
+                closest.sort()
+                del closest[limit:]
+            continue
+        t = Timing(x, n, letter, mode, extra)
+        cost = (12 + quality + (mode != "long") * 2 + extra * 1.25
+                + (t.letter != keyboard(player).first) * 0.25)
+        for opt, shift, risk, evidence in _controls(t, player, model, learned,
+                                                     rows[-1].home if rows else 0, False):
+            value = (raw + shift) % 65536
+            residual = abs(signed(value - target))
+            if residual > distance and (opt != t):
+                continue
+            offer(Candidate(opt, value, cost + risk + residual*3,
+                            "table" if opt == t else "table_contrast", (raw, shift, evidence)))
+    for delta, x, n, l, mode, extra, value, quality in closest:
+        offer(Candidate(Timing(x, n, l, mode, extra), value, 20 + quality + delta*3, "nearest_probe"))
+    result = sorted(candidates.values(), key=lambda c: (c.merit, abs(c.error(target)), c.timing.f2))[:limit]
+    if not result:
+        raise ValueError("无新的可执行参数，保留现有记录")
+    for c in result:
+        c.timing.validate(player)
+    return result

@@ -1,0 +1,37 @@
+"""Offline ID search. No EasyCon, controller, emulator or network required."""
+import argparse
+import json
+
+from .plan import describe
+from .feedback import read_cards
+from .search import search, coverage
+from .timing import Player
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--gender", required=True, choices=["male", "female"])
+    cli.add_argument("--name", required=True)
+    cli.add_argument("--device", default="ns1-fr-en")
+    action = cli.add_mutually_exclusive_group(required=True)
+    action.add_argument("--tid")
+    action.add_argument("--coverage", action="store_true")
+    cli.add_argument("--limit", type=int, default=3)
+    cli.add_argument("--cards",help="已确认的双读结果 JSONL，仅供离线选点")
+    args = cli.parse_args()
+    try:
+        p = Player(args.name, args.gender, args.device)
+        if args.coverage:
+            if args.cards:
+                cli.error("覆盖统计不混入历史读卡")
+            out = coverage(p)
+        else:
+            history=read_cards(args.cards) if args.cards else ()
+            out = [describe(p, args.tid, c) for c in search(args.tid, p, history, limit=args.limit)]
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    except (OSError,ValueError,TypeError,KeyError) as exc:
+        cli.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()
