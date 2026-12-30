@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from math import fsum
 
+from . import clock_bias
 from .calibration import Candidate
 from .model import seed_delta
 from .timing import BASE, keyboard, ms, signed
@@ -105,6 +106,57 @@ def describe_slips(row, model):
                      for h in options[:5]])
 
 
+def _clock_scope(r):
+    t = r.timing
+    return (r.player, r.home, t.op, t.mode, t.story, t.letter, t.extra, t.head == "openB")
+
+
+def _agreement(options):
+    """Check each action separately. A shared offset can leave the wait intact."""
+    choices = clock_bias.single_card(options)
+    if not choices or choices[0].radius2 > 700:
+        return dict(entry=None, wait=None)
+    h = choices[0]
+    match = {}
+    for attr, fixed in (("entry", h.entry), ("wait", h.ok-h.entry)):
+        mass = defaultdict(float)
+        for x in options:
+            mass[getattr(x, attr)] += x.weight
+        match[attr] = fixed if max(mass, key=mass.get) == fixed else None
+    return match
+
+
+def clock_history(rows, model):
+    """Estimate persistent entry and OK errors without mixing title guesses."""
+    if not rows or rows[-1].player.reference or rows[-1].player.device != "ns1-fr-en":
+        return None
+    last = rows[-1]
+    scope = _clock_scope(last)
+    used, trials = [], []
+    top = None
+    for row in reversed(rows):
+        if _clock_scope(row) != scope:
+            continue
+        points = clock_bias.single_card(explain(row, model))
+        if row is last and points:
+            h = points[0]
+            top = dict(entry=h.entry, ok=h.ok, gap=h.gap, share=round(h.share, 6),
+                       alternatives=len(points))
+        trial = clock_bias.sample(points, clock_bias.offsets(row.timing))
+        if trial:
+            used.append(row.source)
+            trials.append(trial)
+            if len(used) == 20:
+                break
+    stats = clock_bias.fit(tuple(trials))
+    change = clock_bias.correction(stats, clock_bias.offsets(last.timing))
+    return dict(scope="nominal_title_only", sources=used[::-1], last=top,
+                last_accepted=last.source in used,
+                agreement=_agreement(explain(last, model)),
+                entry_ok=[dict(mean=round(mu, 6), sigma=round(sd, 6)) for mu,sd in stats or ()],
+                delta_frames=dict(entry=round(change[0], 6), wait=round(change[1], 6)))
+
+
 def _correction(items, attribute):
     # Each card contributes at most one vote, divided among its explanations.
     votes = defaultdict(float)
@@ -128,6 +180,9 @@ def consistent_clock(row, model, dx, dn):
         return True
     options = explain(row, model)
     if not options:
+        return False
+    agreed = _agreement(options)
+    if (dx and agreed["entry"] != dx) or (dn and agreed["wait"] != dn):
         return False
     return (abs(options[0].error) <= 80 and
             fsum(h.weight for h in options if h.entry == dx and h.wait == dn) >= .75)
@@ -271,7 +326,7 @@ def corrections(goal, rows, model):
     p = latest.player
     if p.reference or p.device != "ns1-fr-en":
         return
-    common = [r for r in rows if r.player == p and r.home == latest.home
+    common = [r for r in rows if _clock_scope(r) == _clock_scope(latest)
               and r.timing.neutral() == t.neutral()][-20:]
     if any(r.actual == goal for r in common):
         return
@@ -291,6 +346,15 @@ def corrections(goal, rows, model):
         step = _correction(group, attr)
         if not step or getattr(group[-1][0], attr)*step >= 0:
             continue
+        if attr != "title":
+            if _agreement(group[-1])[attr] != getattr(group[-1][0], attr):
+                continue
+            # A fixed-title history can veto a contradictory adjustment.
+            # It cannot select a seed or issue a multi-frame controller jump.
+            bias = clock_history(rows, model)
+            if (bias["last_accepted"] and len(bias["sources"]) >= 2
+                    and bias["delta_frames"][attr] * step < 0):
+                continue
         candidate = replace(t, **{field:getattr(t, field)+step})
         try:
             candidate.validate(p)
@@ -304,7 +368,8 @@ def _bracket(goal, last, rows, model, posterior):
     """Select an interior deadline rather than crossing an observed opposite edge."""
     t = last.timing
     slip = posterior[0].wait
-    if abs(slip) != 1 or sum(o.weight for o in posterior if o.wait == slip) < .90:
+    if (abs(slip) != 1 or sum(o.weight for o in posterior if o.wait == slip) < .90
+            or _agreement(posterior)["wait"] != slip):
         return
     points = []
     # Do not let very old launches dominate a changed controller clock.
@@ -317,7 +382,7 @@ def _bracket(goal, last, rows, model, posterior):
         if not options or abs(options[0].error) > 40:
             continue
         wait = options[0].wait
-        if sum(o.weight for o in options if o.wait == wait) < .9:
+        if sum(o.weight for o in options if o.wait == wait) < .9 or _agreement(options)["wait"] != wait:
             continue
         points.append((row, wait))
     opposite = [r for r,w in points if w == -slip and (t.end-r.timing.end)*slip > 1]

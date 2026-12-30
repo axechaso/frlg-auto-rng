@@ -7,7 +7,7 @@ from .feedback import read_cards
 from .search import search, coverage
 from .timing import Player
 from .model import public_model
-from .slips import describe_slips
+from .slips import clock_history, describe_slips
 
 
 def main():
@@ -33,6 +33,7 @@ def main():
             matching = [r for r in history if r.player == p]
             if matching:
                 out[0]["last_card_fit"] = describe_slips(matching[-1], public_model())
+                out[0]["clock_history"] = clock_history(matching, public_model())
         print(json.dumps(out, ensure_ascii=False, indent=2))
     except (OSError,ValueError,TypeError,KeyError) as exc:
         cli.error(str(exc))
