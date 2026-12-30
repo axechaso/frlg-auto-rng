@@ -40,6 +40,63 @@ class Titles(unittest.TestCase):
 
 
 class SlipTests(unittest.TestCase):
+    def test_delayed_title_is_a_distinct_clock(self):
+        from automation.tid_inverse.plan import describe,keys
+        from automation.tid_inverse.slips import delay_probe
+        from tools.tid_clock.compile_plan import compile_edges
+        p = Player('Kc7','male')
+        t = Timing(2694,635,103,"start",tail="24/START/3")
+        home = Reading(p,t,41497,"old",1200)
+        c, = list(delay_probe(41513,[home],self.model))
+        late = c.timing
+        self.assertEqual((c.origin,c.predicted),("delayed_title_probe",41513))
+        self.assertEqual((late.op_fields(),late.title_delay,late.op),((4308,-20),210,35871))
+        self.assertEqual(late.title_seeds(p)["long"],0x25CA)
+        self.assertEqual(describe(p,41513,c)["conditional_seed"],"25CA")
+        self.assertIsNone(describe(p,41513,c)["observed_seed"])
+        self.assertEqual(keys(p,late),keys(p,t))
+        old,new = compile_edges(p,t),compile_edges(p,late)
+        self.assertEqual(new[2:],[(x+3500000,v) for x,v in old[2:]])
+        self.assertEqual(self.model.estimate(p,late).value-self.model.estimate(p,t).value,16)
+        self.assertEqual(replace(t,op=34121).op_fields(),(4098,-20))
+        self.assertEqual(t.op_fields(),(3888,-20))
+        for invalid in [32500,33000,34000,35000,36000]:
+            with self.assertRaises(ValueError):
+                replace(t,op=invalid).validate(p)
+        with self.assertRaises(ValueError):
+            late.validate(replace(p,device="other"))
+        noise = replace(home,source="changed",actual=41493)
+        self.assertFalse(list(delay_probe(41513,[home,noise],self.model)))
+
+    def test_delayed_clock_replays_from_scoped_cards_only(self):
+        from automation.tid_inverse.plan import describe, keys
+        from automation.tid_inverse.slips import delay_alignment
+        from tools.tid_clock.compile_plan import compile_edges
+        p = Player("Kc7", "male")
+        t = Timing(2694, 635, 103, "start", tail="24/START/3")
+        base = Reading(p, t, 41497, "baseline", 1200)
+        near = Reading(p, replace(t, mode="short", op=32367, tail="-"), 41748, "control", 1200)
+        late = Reading(p, replace(t, mode="long", op=35871), 41759, "delayed", 1200)
+        target = base.actual + 16
+        c, = search(target, p, [base, near, late], limit=1)
+        self.assertEqual((c.origin, c.predicted), ("delayed_clock_probe", target))
+        self.assertEqual(c.timing, replace(late.timing, op=35863))
+        self.assertEqual(keys(p, c.timing), keys(p, t))
+        self.assertEqual(compile_edges(p, c.timing),
+                         [(x-8000, v) for x,v in compile_edges(p, late.timing)])
+        plan = describe(p, target, c)
+        self.assertEqual((plan["op_target_frame"], plan["op_correction_ms"]), (4308, -28))
+        self.assertIsNone(plan["observed_seed"])
+        self.assertFalse(plan["verified_run"])
+        for wrong in (replace(near, home=900), replace(near, actual=41000),
+                      replace(near, player=replace(p, gender="female")),
+                      replace(near, player=replace(p, device="other")),
+                      replace(near, timing=replace(near.timing, end=2)),
+                      replace(near, timing=replace(near.timing, letter=104))):
+            self.assertFalse(list(delay_alignment(target, [base, wrong, late], self.model)))
+        self.assertFalse(list(delay_alignment(target, [replace(base, home=900), near, late], self.model)))
+        self.assertFalse(list(delay_alignment(target, [base, near, replace(late, timing=c.timing)], self.model)))
+
     def setUp(self):
         self.model = public_model()
         self.p = Player('A','male')

@@ -10,7 +10,11 @@
 
 两种近目标试探各自保留输入证据。`navigation_frame_probe` 改变从首字导航到移至 OK 的按键时刻，最终确认的 A 不动。`prompt_button_probe` 只把进取名 A 换成 B，入口动作记为 `openB`。该模式只对本机英文火红提示页启用，不预设恒定的周期变化。
 
-作者的[实验说明](https://github.com/Xenon-Hacks/XORnado/blob/v1.0.1/WRITEUP.md)提到用 PC 模拟器计算时序，未提供模拟器。核对其两款[英文 TID 数据](https://github.com/Xenon-Hacks/XORnado/blob/v1.0.1/src/data.json)，每款有 89 个进取名延迟，每个延迟有连续 5,000 个确认点。没有将这些固定男 A 的 TID 或第三方程序导入本项目。
+`delayed_title_probe` 根据[协测的换 Seed 实验](https://github.com/XiaoyuBook/auto-poke-rng/issues/133#issuecomment-8191638276)单独考虑延后 105 或 210 帧。只从同名、同性别、同设备的有效卡片起算，要求原帧假设有足够支持、相同输入没有冲突，且默认名耗时差能补齐目标。使用本机首轮索引 110、215、320 各自的表值。保留原进取名和确认间隔、导航、补按及保持时间。额外 105 或 210 个游戏帧在母版中对应 210 或 420 个 OP 计数，毫秒微调单独计算。标题是否命中、默认名抽取步数和时间差能否转移均需另行验证。
+
+延后标题的预测落空时，`delayed_clock_probe` 会检查同一身份、设备、HOME 等待和取名时序下是否另有卡片出现相似偏移。只有原卡能重建预测、另一张对照卡也支持试验时，才尝试一次将标题提前 8 毫秒。输入时钟的变化方向无法由 TID 大小确定。程序保持整段取名按键和预报值不变，保留上一轮失误。`op_target_frame` 使用母版的 120 Hz 计数，`op_correction_ms` 是独立的毫秒调整，`title_delay_frames` 使用游戏帧。
+
+作者的[实验说明](https://github.com/Xenon-Hacks/XORnado/blob/v1.0.1/WRITEUP.md)提到用 PC 模拟器计算时序，未提供模拟器。核对其两款[英文 TID 数据](https://github.com/Xenon-Hacks/XORnado/blob/v1.0.1/src/data.json)，每款有 89 个进取名延迟，每个延迟有连续 5,000 个确认点。[计时模板](https://github.com/Xenon-Hacks/XORnado/blob/v1.0.1/src/template.html#L287-L294)中的进取名 B 为 `4140 + d`，确认 A 为 `4388 + d + j`。其中 `d` 取 0–61、85–111，`j` 取 0–4999。这些坐标只用于理解表结构。没有将这些固定男 A 的 TID 或第三方程序导入本项目。
 
 本模块提供离线的候选计算和回填。目标 TID 取 0 到 65535，输出保留五位。姓名使用英文取名页的 75 个字符，长度 1 到 7。大小写、性别和设备标识都参与历史分组。执行命令时请使用已有项目的 Python 环境。
 

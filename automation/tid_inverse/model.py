@@ -140,7 +140,7 @@ class Model:
         return None, "unknown"
 
     def estimate(self, player, t, *, curve_only=False, allow_prior=True):
-        base = self.base(t.f1, t.f2, player.seeds[t.mode], player.gender, player.k,
+        base = self.base(t.f1, t.f2, t.title_seeds(player)[t.mode], player.gender, player.k,
                          keyboard(player).pages + t.extra, t.letter,
                          curve_only=curve_only, extended=not player.reference and not curve_only)
         h, h_source = self.effect(t.f1, t.f2, "head", t.head, allow_prior=allow_prior)

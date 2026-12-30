@@ -63,7 +63,7 @@ def describe(player, goal, candidate):
     t = candidate.timing
     target = number(goal)
     try:
-        base = public_model().base(t.f1, t.f2, player.seeds[t.mode], player.gender, player.k,
+        base = public_model().base(t.f1, t.f2, t.title_seeds(player)[t.mode], player.gender, player.k,
                                    keyboard(player).pages + t.extra, t.letter,
                                    extended=not player.reference)
     except (ValueError, KeyError):
@@ -73,13 +73,16 @@ def describe(player, goal, candidate):
             raise
         base = None
     data = dict(target=f"{target:05d}", name=player.name, gender=player.gender, device=player.device,
-                timing=asdict(t), conditional_seed=f"{player.seeds[t.mode]:04X}", observed_seed=None,
+                timing=asdict(t), conditional_seed=f"{t.title_seeds(player)[t.mode]:04X}", observed_seed=None,
+                title_delay_frames=t.title_delay,
                 k=player.k, base=base.value if base else None, base_sources=base.components if base else (),
                 estimated=f"{candidate.predicted:05d}", estimated_error=candidate.error(target),
                 origin=candidate.origin, evidence=candidate.evidence, verified_run=False)
     if not player.reference:
         left, nav, right = keys(player, t)
+        op_target, op_trim = t.op_fields()
         data.update(title=[t.op, *TITLE[t.mode]], menu_after_title_ms=6767+t.story,
+                    op_target_frame=op_target, op_correction_ms=op_trim,
                     guide_after_title_ms=7767+t.story, name_after_title_ms=ms(t.f1+886)+t.begin,
                     entry=left, navigation=nav, exit=[[at+t.end, k, w] for at,k,w in right],
                     select_frames=[round(at*.06) for at,k,w in nav if k=="MINUS"],

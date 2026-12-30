@@ -10,7 +10,7 @@ from math import fsum
 
 from .calibration import Candidate
 from .model import seed_delta
-from .timing import BASE, keyboard, signed
+from .timing import BASE, keyboard, ms, signed
 from .title_seeds import local_seed
 
 
@@ -41,7 +41,7 @@ def _effect(model, x, n, t):
 
 
 @lru_cache(maxsize=96)
-def _surface(model, p, f1, f2, letter, mode, extra):
+def _surface(model, p, f1, f2, letter, mode, extra, delay):
     kb = keyboard(p)
     pages = kb.pages + extra
     minimum = kb.minimum(letter, extra)
@@ -52,7 +52,7 @@ def _surface(model, p, f1, f2, letter, mode, extra):
             continue
         offsets = []
         for j in (0, -1, 1):
-            seed = local_seed(mode, 1835 + j)
+            seed = local_seed(mode, 1835 + delay + j)
             if seed is None:
                 continue
             try:
@@ -78,7 +78,7 @@ def explain(row, model):
     if p.reference or p.device != "ns1-fr-en":
         return ()
     possible = []
-    for u, v, ref, quality, offsets in _surface(model, p, t.f1, t.f2, t.letter, t.mode, t.extra):
+    for u, v, ref, quality, offsets in _surface(model, p, t.f1, t.f2, t.letter, t.mode, t.extra, t.title_delay):
         # Even an unknown fine adjustment has a much smaller scale than a frame.
         if min((abs(signed(row.actual-ref-d)) for _, _, d in offsets), default=65536) > 544:
             continue
@@ -141,6 +141,75 @@ def title_risk(row, model):
     on_time = fsum(o.weight for o in options if not (o.title or o.entry or o.ok)
                    and abs(o.error) <= 40)
     return 0 if on_time >= .55 else 8
+
+
+def delay_probe(goal, rows, model):
+    """Try 105-frame-phase repeats only as conditional, testable contrasts."""
+    if not rows or rows[-1].player.reference or rows[-1].player.device != "ns1-fr-en":
+        return
+    p, home = rows[-1].player, rows[-1].home
+    scoped = [r for r in rows if r.player == p and r.home == home]
+    for r in reversed(scoped):
+        t = r.timing
+        if (t.title_delay or t.story or t.head == "openB" or
+                not 0 < abs(signed(goal-r.actual)) <= 200 or signed(goal-r.actual) % 2):
+            continue
+        if any(q.timing == t and q.actual != r.actual for q in scoped):
+            continue
+        before = t.title_seeds(p)[t.mode]
+        try:
+            initial = seed_delta(t.f1, before, p.gender, p.k)
+        except ValueError:
+            continue
+        for frames in (105, 210):
+            late = replace(t, op=t.op+ms(frames))
+            for key, seed in late.title_seeds(p).items():
+                if seed is None:
+                    continue
+                try:
+                    delta = seed_delta(t.f1, seed, p.gender, p.k)-initial
+                except ValueError:
+                    continue
+                value = (r.actual+delta) % 65536
+                if value != goal:
+                    continue
+                fit = explain(r, model)
+                support = fsum(h.weight for h in fit if h.title == h.entry == h.ok == 0
+                               and abs(h.error) <= 32)
+                if support < .55:
+                    continue
+                option = replace(late, mode=key)
+                yield Candidate(option, value, 6 + frames/210 + (key!=t.mode), "delayed_title_probe",
+                                (r.source,r.actual,f"{before:04X}",f"{seed:04X}",frames,
+                                 delta,round(support,4),"conditional_unverified"))
+
+
+def delay_alignment(goal, rows, model):
+    """One alternate clock for a failed delayed prediction with a matching card.
+
+    Require a second, visibly displaced card at the same F1, F2 and keyboard
+    before testing the earlier host clock. No time is inferred from ID order.
+    """
+    if len(rows) < 3:
+        return
+    last = rows[-1]
+    t = last.timing
+    if (not t.title_delay or t.op - ms(t.title_delay) != 32371 or
+            not 150 <= abs(signed(last.actual-goal)) <= 1024):
+        return
+    prior = [r for r in rows[:-1] if r.player == last.player and r.home == last.home]
+    # Allow distinct title and fine buttons, but require identical frame
+    # coordinates, menu, keyboard and host trims for both naming edges.
+    peers = [r for r in prior if not r.timing.title_delay
+             and replace(r.timing.neutral(), mode=t.mode, op=t.op) == t.neutral()
+             and abs(signed(r.actual-last.actual)) <= 32]
+    if not peers:
+        return
+    for old in delay_probe(goal, prior, model):
+        if old.timing == t:
+            yield Candidate(replace(t, op=t.op-8), old.predicted, 4, "delayed_clock_probe",
+                            (old.evidence, last.source, peers[-1].source, -8, "alternate_clock_only"))
+            return
 
 
 def open_key_probe(goal, rows, model):

@@ -5,7 +5,7 @@ from itertools import product
 
 from .calibration import Candidate, boxes, coarse, corrected_siblings, menu_trials, rank, transfers
 from .model import EXTRA, public_model, seed_delta, tail_key
-from .slips import consistent_clock, corrections, fine_probe, open_key_probe, title_risk
+from .slips import consistent_clock, corrections, delay_alignment, delay_probe, fine_probe, open_key_probe, title_risk
 from .timing import BASE, TAPS, ENTRY_HOLDS, Timing, keyboard, number, page_jump, signed
 
 
@@ -163,7 +163,7 @@ def _on_card(goal, player, rows, model, learned):
             continue
         t = row.timing
         try:
-            adj = seed_delta(t.f1, player.seeds[t.mode], player.gender, player.k)
+            adj = seed_delta(t.f1, t.title_seeds(player)[t.mode], player.gender, player.k)
         except ValueError:
             continue
         titles[replace(t,mode="long"),row.home].append((row.actual-adj)%65536)
@@ -181,14 +181,14 @@ def _on_card(goal, player, rows, model, learned):
         if abs(error) > 250:
             continue
         # A seed contrast changes just the title. Keep offsets and keys fixed.
-        for mode, seed in player.seeds.items():
-            if mode == t.mode:
+        for mode, seed in t.title_seeds(player).items():
+            if mode == t.mode or seed is None:
                 continue
             if len(set(titles[replace(t,mode="long"),r.home])) != 1:
                 continue
             try:
                 delta = (seed_delta(x, seed, player.gender, player.k)
-                         - seed_delta(x, player.seeds[t.mode], player.gender, player.k))
+                         - seed_delta(x, t.title_seeds(player)[t.mode], player.gender, player.k))
             except ValueError:
                 continue
             if abs(signed(error + delta)) < abs(error) and abs(signed(error + delta)) <= 15:
@@ -425,12 +425,12 @@ def _neutral_title_probe(goal, player, rows, model):
     old, _ = model.effect(t.f1, t.f2, "tail", t.tail, 0)
     if old != removal:
         return
-    for mode, seed in player.seeds.items():
-        if mode == t.mode:
+    for mode, seed in t.title_seeds(player).items():
+        if mode == t.mode or seed is None:
             continue
         try:
             delta = (seed_delta(t.f1, seed, player.gender, player.k)
-                     - seed_delta(t.f1, player.seeds[t.mode], player.gender, player.k))
+                     - seed_delta(t.f1, t.title_seeds(player)[t.mode], player.gender, player.k))
         except ValueError:
             continue
         estimate = (row.actual + delta - removal) % 65536
@@ -540,6 +540,10 @@ def search(goal, player, history=(), *, limit=6, model=None):
     if rows:
         if not player.reference:
             for c in corrections(target, rows, model):
+                offer(c)
+            for c in delay_probe(target, rows, model):
+                offer(c)
+            for c in delay_alignment(target, rows, model):
                 offer(c)
             for c in fine_probe(target, rows, model):
                 offer(c)

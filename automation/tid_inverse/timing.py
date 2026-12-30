@@ -5,8 +5,8 @@ from types import MappingProxyType
 
 from .title_seeds import LOCAL_KEYS, local_seed
 
-# Only the first three buttons have console-specific candidate seeds here.
-# The delayed titles were measured on the other machine only.
+# The baseline and delayed local titles use separate first-pass table
+# rows. The reference console's seed identifiers stay in its own scope.
 LOCAL = MappingProxyType({key: local_seed(key, 1835) for key in LOCAL_KEYS})
 REFERENCE = {"long": 0x2CD5, "short": 0x2CCC, "start": 0x2CCD,
              "late105": 0xBFD7, "late210": 0x24F7}
@@ -133,6 +133,27 @@ class Timing:
     # Whole new-game/dialogue block only. Title and naming have their own deadlines.
     story: int = 0
 
+    @property
+    def title_delay(self):
+        """Only whole 105-frame shifts, each with its own bounded host trim."""
+        if type(self.op) is int:
+            for frames in (0, 105, 210):
+                if 32330 <= self.op - ms(frames) <= 32460:
+                    return frames
+        raise ValueError("unsupported OP window")
+
+    def title_seeds(self, player):
+        if not self.title_delay:
+            return player.seeds
+        if player.device != "ns1-fr-en" or player.reference:
+            raise ValueError("unverified delayed title route")
+        return {k: local_seed(k, 1835+self.title_delay) for k in LOCAL_KEYS}
+
+    def op_fields(self):
+        target = 3888 + 2*self.title_delay
+        fixed = (30600*750009 + 6249999)//6250000
+        return target, self.op - (30600 + (target-fixed)*6250000//750009)
+
     def validate(self, player):
         kb = keyboard(player)
         if (not all(type(n) is int for n in (self.f1, self.f2, self.letter, self.extra, self.width,
@@ -143,7 +164,7 @@ class Timing:
                 or self.head not in (BASE, "openB", *TAPS, *ENTRY_HOLDS) or self.tail not in (BASE, *TAPS)
                 or (self.head == "openB" and (player.reference or player.device != "ns1-fr-en"))
                 or self.width not in WIDTHS or self.width and self.tail != BASE
-                or self.mode not in player.seeds or not 32330 <= self.op <= 32460
+                or self.mode not in self.title_seeds(player) or self.title_seeds(player)[self.mode] is None
                 or abs(self.begin) > 10 or abs(self.end) > 8
                 or type(self.story) is not int or self.story not in (-6, -3, 0, 3, 6)
                 or (player.reference and self.story)):
