@@ -5,7 +5,8 @@ from automation.tid_inverse.calibration import boxes, coarse, corrected_siblings
 from automation.tid_inverse.model import public_model
 from automation.tid_inverse.plan import describe
 from automation.tid_inverse.search import (effect_table, search, _measured_probe, _controls,
-                                          _realign_title, _neutral_title_probe, _retry_neutral_clock, _on_card)
+                                          _realign_title, _neutral_title_probe, _retry_neutral_clock, _on_card,
+                                          _title_alignment)
 from automation.tid_inverse.timing import Player, Reading, Timing
 
 
@@ -201,6 +202,24 @@ class CardControls(unittest.TestCase):
                 self.assertEqual(c.predicted,38884)
                 self.assertNotIn((c.timing.f1,c.timing.f2), [(2760,557),(2736,610)])
         self.assertTrue(any(c.origin=="fresh_neutral_probe" for c in options))
+
+    def test_revisit_unresolved_short_title_after_another_pair(self):
+        p = Player("Rbdv","female")
+        t = Timing(2846,457,115,"short")
+        a = Reading(p,t,38346,"old")
+        b = Reading(p,Timing(2748,442,115,"short"),38861,"recent")
+        model = public_model()
+        cursor = list(_title_alignment(38884,p,[a,b],model))
+        self.assertEqual(len(cursor),1)
+        self.assertEqual(cursor[0].timing,replace(t,op=32363))
+        self.assertEqual(cursor[0].evidence, ("old",))
+        clean = replace(a,actual=38885,source="near")
+        self.assertFalse(list(_title_alignment(38884,p,[a,b,clean],model)))
+        tried = replace(clean,timing=cursor[0].timing)
+        opts = search(38884,p,[a,b,tried],limit=5)
+        self.assertNotIn(tried.timing,[c.timing for c in opts if c.origin=="title_alignment_probe"])
+        self.assertEqual(opts[0].timing,replace(tried.timing,head="22/START/4"))
+        self.assertEqual(opts[0].predicted,38884)
 
     def test_wraparound_and_identity(self):
         t = replace(self.full, story=-3, end=-4)

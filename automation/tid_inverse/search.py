@@ -425,6 +425,32 @@ def _retry_neutral_clock(goal, player, rows, model):
                             "neutral_clock_probe", (rows[-2].source, last.source, -8))
 
 
+def _title_alignment(goal, player, rows, model):
+    """Preserve a neutral frame pair when its model and card disagree.
+
+    A large gap is not a signed delay. Test the other title deadline once
+    if there is no clear neighbouring-frame match. A later card should
+    not silently erase an unresolved pair.
+    """
+    if player.reference:
+        return
+    for row in reversed(rows):
+        t = row.timing
+        if (t.op != 32371 or t.begin or t.end or t.story or t.extra
+                or t != t.neutral() or abs(signed(row.actual-goal)) <= 250):
+            continue
+        if any(r.timing == t and abs(signed(r.actual-goal)) <= 32 for r in rows):
+            continue
+        try:
+            nominal = model.estimate(player, t)
+        except (KeyError, ValueError):
+            continue
+        if abs(signed(nominal.value-goal)) > 12 or any(_neighbor(goal,player,row,model)):
+            continue
+        yield Candidate(replace(t,op=32363), nominal.value, 8,
+                        "title_alignment_probe", (row.source,))
+
+
 def search(goal, player, history=(), *, limit=6, model=None):
     target = number(goal)
     if not 1 <= limit <= 100:
@@ -459,20 +485,9 @@ def search(goal, player, history=(), *, limit=6, model=None):
         if abs(signed(rows[-1].actual-target))>=4096:
             for c in _neighbor(target, player, rows[-1], model):
                 offer(c)
-        last=rows[-1]
-        if abs(signed(last.actual-target))>250 and not any(
-                c.origin=="adjacent_hypothesis" for c in candidates.values()):
-            # No unambiguous local edge match. Move the title once per
-            # pair instead of converting a large TID error to milliseconds.
-            t=last.timing
-            if t.op==32371 and t.mode=="long" and not t.begin and not t.end:
-                try:
-                    nominal=model.estimate(player,t)
-                except (KeyError,ValueError):
-                    nominal=None
-                if nominal and abs(signed(nominal.value-target))<=12:
-                    offer(Candidate(replace(t,op=32363),nominal.value,11,
-                                    "title_alignment_probe",(last.source,)))
+        if not any(c.origin=="adjacent_hypothesis" for c in candidates.values()):
+            for c in _title_alignment(target,player,rows,model):
+                offer(c)
     closest = []
     tried = {(r.timing.f1, r.timing.f2) for r in rows}
     explore = not player.reference and len(rows) >= 4
