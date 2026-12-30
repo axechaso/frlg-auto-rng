@@ -2,7 +2,7 @@
 from dataclasses import asdict
 
 from .model import public_model
-from .timing import BASE, TITLE, TAPS, WIDTHS, ENTRY_HOLDS, CODES, keyboard, ms, number
+from .timing import BASE, CODES, ENTRY_HOLDS, TAPS, TITLE, WIDTHS, keyboard, ms, number
 
 
 def navigation(name):
@@ -62,8 +62,11 @@ def keys(player, t):
 def describe(player, goal, candidate):
     t = candidate.timing
     target = number(goal)
+    seed = t.title_seeds(player)[t.mode]
+    if candidate.origin == "phase_probe":
+        seed = int(candidate.evidence.seed, 16)
     try:
-        base = public_model().base(t.f1, t.f2, t.title_seeds(player)[t.mode], player.gender, player.k,
+        base = public_model().base(t.f1, t.f2, seed, player.gender, player.k,
                                    keyboard(player).pages + t.extra, t.letter,
                                    extended=not player.reference)
     except (ValueError, KeyError):
@@ -73,11 +76,15 @@ def describe(player, goal, candidate):
             raise
         base = None
     data = dict(target=f"{target:05d}", name=player.name, gender=player.gender, device=player.device,
-                timing=asdict(t), conditional_seed=f"{t.title_seeds(player)[t.mode]:04X}", observed_seed=None,
+                timing=asdict(t), conditional_seed=f"{seed:04X}", observed_seed=None,
                 title_delay_frames=t.title_delay,
                 k=player.k, base=base.value if base else None, base_sources=base.components if base else (),
                 estimated=f"{candidate.predicted:05d}", estimated_error=candidate.error(target),
                 origin=candidate.origin, evidence=candidate.evidence, verified_run=False)
+    if candidate.origin == "phase_probe":
+        data["nominal_seed"] = f"{t.title_seeds(player)[t.mode]:04X}"
+        data["assumed_title_shift"] = candidate.evidence.aim
+        data["evidence"] = candidate.evidence._asdict()
     if not player.reference:
         left, nav, right = keys(player, t)
         op_target, op_trim = t.op_fields()
