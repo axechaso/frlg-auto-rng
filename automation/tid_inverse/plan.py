@@ -1,4 +1,5 @@
 """Deterministic route conversion from frames to controller deadlines."""
+import itertools
 from dataclasses import asdict
 
 from .model import public_model
@@ -54,7 +55,7 @@ def keys(player, t):
         right.append([rel(t.f2)+at, k, w])
     physical = left + nav + [[at+t.end, k, w] for at, k, w in right]
     if (nav[0][0] < 1200 or nav[-1][0] + 800 > right[0][0] + t.end or
-            any(a[0]+a[2] >= b[0] for a, b in zip(physical, physical[1:]))):
+            any(a[0]+a[2] >= b[0] for a, b in itertools.pairwise(physical))):
         raise ValueError("姓名与末键间隔不足")
     return left, nav, right
 
@@ -63,7 +64,8 @@ def describe(player, goal, candidate):
     t = candidate.timing
     target = number(goal)
     seed = t.title_seeds(player)[t.mode]
-    if candidate.origin == "phase_probe":
+    window = candidate.origin in {"reachable_table", "visual_title", "visual_title_control", "table_realign"}
+    if candidate.origin == "phase_probe" or window:
         seed = int(candidate.evidence.seed, 16)
     try:
         base = public_model().base(t.f1, t.f2, seed, player.gender, player.k,
@@ -75,16 +77,31 @@ def describe(player, goal, candidate):
         if candidate.origin in {"table", "table_contrast", "nearest_probe"}:
             raise
         base = None
-    data = dict(target=f"{target:05d}", name=player.name, gender=player.gender, device=player.device,
-                timing=asdict(t), conditional_seed=f"{seed:04X}", observed_seed=None,
-                title_delay_frames=t.title_delay,
-                k=player.k, base=base.value if base else None, base_sources=base.components if base else (),
-                estimated=f"{candidate.predicted:05d}", estimated_error=candidate.error(target),
-                origin=candidate.origin, evidence=candidate.evidence, verified_run=False)
-    if candidate.origin == "phase_probe":
+    data = {
+        "target": f"{target:05d}",
+        "name": player.name,
+        "gender": player.gender,
+        "device": player.device,
+        "timing": asdict(t),
+        "conditional_seed": f"{seed:04X}",
+        "observed_seed": None,
+        "title_delay_frames": t.title_delay,
+        "k": player.k,
+        "base": base.value if base else None,
+        "base_sources": base.components if base else (),
+        "estimated": f"{candidate.predicted:05d}",
+        "estimated_error": candidate.error(target),
+        "origin": candidate.origin,
+        "evidence": candidate.evidence,
+        "verified_run": False,
+    }
+    if candidate.origin == "phase_probe" or window:
         data["nominal_seed"] = f"{t.title_seeds(player)[t.mode]:04X}"
         data["assumed_title_shift"] = candidate.evidence.aim
         data["evidence"] = candidate.evidence._asdict()
+    if window:
+        data["base"] = candidate.evidence.baseline
+        data["base_sources"] = (candidate.evidence.method,)
     if not player.reference:
         left, nav, right = keys(player, t)
         op_target, op_trim = t.op_fields()

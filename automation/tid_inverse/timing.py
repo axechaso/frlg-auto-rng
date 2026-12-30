@@ -152,6 +152,11 @@ class Timing:
                     return frames
         raise ValueError("unsupported OP window")
 
+    @property
+    def title_aim(self):
+        """Nearest whole frame within the selected OP window, never an observation."""
+        return round((self.op - 32371 - ms(self.title_delay)) * 60 / 1000)
+
     def title_seeds(self, player):
         if not self.title_delay:
             return player.seeds

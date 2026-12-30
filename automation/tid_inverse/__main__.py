@@ -11,6 +11,7 @@ from .retarget import title_probes
 from .search import coverage, search
 from .slips import clock_history, describe_slips
 from .timing import Player
+from .windows import window_search
 
 
 def main():
@@ -24,7 +25,9 @@ def main():
     action.add_argument("--check-cards", action="store_true", help="按实测卡号反查各阶段的可能偏帧")
     cli.add_argument("--radius", type=int, choices=range(5), help="各阶段偏帧范围，默认 ±1")
     cli.add_argument("--tolerance", type=int, help="预测与实测卡号的最大环形距离，默认 16")
-    cli.add_argument("--probe-title", action="store_true", help="只列出保持取名时序的实验性标题候选")
+    strategy = cli.add_mutually_exclusive_group()
+    strategy.add_argument("--probe-title", action="store_true", help="只列出保持取名时序的实验性标题候选")
+    strategy.add_argument("--window-search", action="store_true", help="按相邻标题窗口与卡面偏差选点，实验功能")
     cli.add_argument("--limit", type=int, default=3)
     cli.add_argument(
         "--easycon", action="store_true", help="仅返回 NS1 英文火红有档母版可执行的取名时序"
@@ -33,6 +36,8 @@ def main():
     args = cli.parse_args()
     try:
         p = Player(args.name, args.gender, args.device)
+        if args.window_search and (not args.easycon or args.tid is None):
+            cli.error("--window-search 需要 --tid 和 --easycon")
         if args.probe_title and (not args.cards or args.tid is None or not args.easycon):
             cli.error("--probe-title 需要 --tid、--cards 和 --easycon")
         if not args.check_cards and (args.radius is not None or args.tolerance is not None):
@@ -56,14 +61,16 @@ def main():
         else:
             history = read_cards(args.cards) if args.cards else ()
             matching = [r for r in history if r.player == p]
-            if args.probe_title:
+            if args.window_search:
+                candidates = window_search(args.tid, p, matching, limit=args.limit)
+            elif args.probe_title:
                 if not 1 <= args.limit <= 100 or p.device != "ns1-fr-en" or not matching:
                     cli.error("请提供同一身份的 NS1 英文火红读卡，显示条数为 1 到 100")
                 candidates = title_probes(args.tid, matching)[: args.limit]
             else:
                 candidates = search(args.tid, p, history, limit=args.limit, easycon=args.easycon)
             out = [describe(p, args.tid, c) for c in candidates]
-            if matching and out:
+            if matching and out and not args.window_search:
                 out[0]["last_card_fit"] = describe_slips(matching[-1], public_model())
                 out[0]["clock_history"] = clock_history(matching, public_model())
         print(json.dumps(out, ensure_ascii=False, indent=2))

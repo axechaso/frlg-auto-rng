@@ -49,10 +49,39 @@ class Alignment(unittest.TestCase):
         )
         self.assertFalse(matches(row, radius=0, tolerance=0))
 
+    def test_center_is_the_issued_title_slot(self):
+        for delay, trim, aim in ((0, -33, -2), (0, 8, 0), (105, 50, 3), (210, 57, 3)):
+            with self.subTest(delay=delay, trim=trim):
+                timing = replace(self.t, op=32371 + (delay * 1000 // 60) + trim)
+                seed = local_seed(timing.mode, 1835 + delay + aim)
+                value = (
+                    public_model()
+                    .base(
+                        timing.f1,
+                        timing.f2,
+                        seed,
+                        self.p.gender,
+                        self.p.k,
+                        keyboard(self.p).pages + timing.extra,
+                        timing.letter,
+                    )
+                    .value
+                )
+                card = Reading(self.p, timing, value, "shifted", 1200)
+                record = inspect_cards([card], radius=0, tolerance=0)["cards"][0]
+                self.assertEqual(record["assumed_title_shift"], aim)
+                self.assertEqual(record["title"], 0)
+                (match,) = record["candidates"]
+                self.assertEqual(match["conditional_seed"], f"{seed:04X}")
+                self.assertEqual((match["menu"], match["entry"], match["confirm"]), (0, 0, 0))
+
     def test_relative_wait_and_residual_wrap(self):
         row = self.make(0, 0, 1, 0)
         self.assertTrue(
-            any(m.entry == 1 and m.confirm == 0 and m.interval == -1 for m in matches(row, tolerance=0))
+            any(
+                m.entry == 1 and m.confirm == 0 and m.interval == -1
+                for m in matches(row, tolerance=0)
+            )
         )
         row = self.make()
         model = public_model()
@@ -81,7 +110,9 @@ class Alignment(unittest.TestCase):
         peer = replace(row, source="peer")
         common = inspect_cards([row, peer], tolerance=0)
         self.assertEqual(common["common_title"], 0)
-        self.assertIsNone(inspect_cards([row, replace(peer, home=1300)], tolerance=0)["common_title"])
+        self.assertIsNone(
+            inspect_cards([row, replace(peer, home=1300)], tolerance=0)["common_title"]
+        )
         conflicting = replace(self.make(1, 1, 1, 1), source="different")
         self.assertIsNone(inspect_cards([row, peer, conflicting], tolerance=0)["common_title"])
 

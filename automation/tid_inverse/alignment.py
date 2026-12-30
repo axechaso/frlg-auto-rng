@@ -57,7 +57,7 @@ def _origins(player, mode, delay, x, radius):
 def matches(row, *, radius=1, tolerance=16, model=None):
     """Enumerate phase combinations within a signed, wrapping TID residual.
 
-    All event offsets share the nominal timeline. F1 changes by entry-menu.
+    All event offsets are relative to the issued OP aim. F1 changes by entry-menu.
     The last A changes the interval by confirm-entry. The keyboard route,
     including the relative first letter, is held fixed in this diagnostic.
     """
@@ -75,7 +75,7 @@ def matches(row, *, radius=1, tolerance=16, model=None):
         x = t.f1 + u
         if x not in model.s:
             continue
-        origins = _origins(p, t.mode, t.title_delay, x, radius)
+        origins = _origins(p, t.mode, t.title_delay + t.title_aim, x, radius)
         for w in range(-2 * radius, 2 * radius + 1):
             n = t.f2 + w
             if not kb.minimum(t.letter, t.extra) <= n <= 1600:
@@ -151,6 +151,7 @@ def inspect_cards(rows, *, radius=1, tolerance=16, limit=6, model=None):
                 "source": row.source,
                 "actual": f"{row.actual:05d}",
                 "count": len(found),
+                "assumed_title_shift": t.title_aim,
                 "title": title,
                 "f1": _only(m.entry - m.menu for m in found),
                 "f2": _only(m.interval for m in found),
