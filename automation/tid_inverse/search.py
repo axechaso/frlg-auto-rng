@@ -7,7 +7,8 @@ from .path_index import PathIndex
 
 from .calibration import Candidate, boxes, coarse, corrected_siblings, menu_trials, rank, transfers
 from .model import EXTRA, public_model, seed_delta, tail_key
-from .slips import consistent_clock, corrections, delay_alignment, delay_probe, fine_probe, open_key_probe, title_risk
+from .slips import (consistent_clock, corrections, delay_alignment, delay_probe, fine_probe,
+                    isolated_retry, open_key_probe, title_risk)
 from .timing import BASE, TAPS, ENTRY_HOLDS, Timing, keyboard, number, page_jump, signed
 
 
@@ -264,7 +265,7 @@ def _on_card(goal, player, rows, model, learned):
             # An old hit can seed a later request, but must not permanently
             # force one timing after it starts missing again.
             last = next(z for z in reversed(rows) if z.timing==t)
-            if last.actual==goal:
+            if last.actual==goal and last.home==r.home==rows[-1].home:
                 yield Candidate(t, r.actual, -100, "previous_card", (r.source,))
             continue
         x, n = t.f1, t.f2
@@ -624,7 +625,7 @@ def search(goal, player, history=(), *, limit=6, model=None, indexed=True):
     candidates = {}
 
     def offer(c):
-        if c.timing in seen and c.origin not in ("previous_card", "repeat_for_alignment",
+        if c.timing in seen and c.origin not in ("previous_card", "repeat_for_alignment", "isolated_interval_recheck",
                                                 "menu_clock_recheck", "exit_clock_recheck"):
             return
         previous = candidates.get(c.timing)
@@ -637,6 +638,8 @@ def search(goal, player, history=(), *, limit=6, model=None, indexed=True):
         offer(c)
     if rows:
         if not player.reference:
+            for c in isolated_retry(target, rows, model):
+                offer(c)
             for c in corrections(target, rows, model):
                 offer(c)
             for c in delay_probe(target, rows, model):

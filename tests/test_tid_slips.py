@@ -10,6 +10,46 @@ from automation.tid_inverse.slips import (Hypothesis, _correction, corrections,
 from automation.tid_inverse.timing import Player, Reading, Timing, signed
 
 
+class IsolatedInterval(unittest.TestCase):
+    def setUp(self):
+        self.p = Player("Abc", "female")
+        self.t = Timing(2761,511,90)
+        self.model = public_model()
+        self.goal = self.model.estimate(self.p,self.t).value
+        self.hit = Reading(self.p,self.t,self.goal,"target",1200)
+
+    def miss(self, delta):
+        value = self.model.estimate(self.p,replace(self.t,f2=self.t.f2+delta)).value
+        return replace(self.hit, source="latest", actual=value)
+
+    def test_one_repeat_in_both_directions(self):
+        for d in (-1,1):
+            miss = self.miss(d)
+            rows = [self.hit,miss]
+            top = search(self.goal,self.p,rows,limit=1)[0]
+            self.assertEqual((top.timing,top.predicted,top.origin),
+                             (self.t,self.goal,"isolated_interval_recheck"))
+            self.assertEqual(top.evidence[-1][1],d)
+            self.assertEqual(top,search(self.goal,self.p,rows,limit=1,indexed=False)[0])
+            self.assertNotIn(self.t,[c.timing for c in search(
+                self.goal,self.p,rows+[replace(miss,source="again")])])
+
+    def test_require_same_identity_clock_and_reliable_evidence(self):
+        from automation.tid_inverse.slips import isolated_retry
+        a,b = self.hit,self.miss(-1)
+        for rows in ([b], [a,replace(b,home=1500)], [replace(a,home=0),replace(b,home=0)],
+                     [a,replace(b,player=replace(self.p,gender="male"))],
+                     [a,replace(b,timing=replace(self.t,end=2))],
+                     [a,replace(b,actual=(self.goal+3)%65536)], [a,self.miss(2)]):
+            self.assertFalse(list(isolated_retry(self.goal,rows,self.model)))
+        ambiguous = (Hypothesis(0,0,-1,0,0,.89),Hypothesis(0,1,0,0,0,.11))
+        with patch("automation.tid_inverse.slips.explain",
+                   side_effect=[explain(a,self.model),ambiguous]):
+            self.assertFalse(list(isolated_retry(self.goal,[a,b],self.model)))
+        other_clock = [a, replace(b,home=1500,timing=replace(self.t,end=2))]
+        self.assertFalse(any(c.origin=="previous_card" for c in search(self.goal,self.p,other_clock)))
+
+
 class Titles(unittest.TestCase):
     def test_local_alignment(self):
         self.assertEqual([seeds.local_seed(x, 1835) for x in ('short','long','start')],

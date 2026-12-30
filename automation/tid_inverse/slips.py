@@ -126,6 +126,33 @@ def _agreement(options):
     return match
 
 
+def isolated_retry(goal, rows, model):
+    """One unchanged replay after an isolated, well-supported interval slip.
+
+    Do not infer a title seed from a successful card. The two independent
+    timing fits only need to agree on the entry frame and the interval.
+    """
+    if len(rows) < 2:
+        return
+    hit, miss = rows[-2:]
+    if (hit.player != miss.player or hit.timing != miss.timing
+            or not hit.home or hit.home != miss.home or hit.actual != goal
+            or abs(signed(miss.actual-goal)) < 4096):
+        return
+    evidence = []
+    for row, expected in ((hit, (0,)), (miss, (-1,1))):
+        options = explain(row, model)
+        if not options or abs(options[0].error) > 40:
+            return
+        vote = _agreement(options)
+        wait = vote["wait"]
+        mass = fsum(h.weight for h in options if h.entry == 0 and h.wait == wait)
+        if vote["entry"] != 0 or wait not in expected or mass < .90:
+            return
+        evidence.append((row.source, wait, round(mass,6)))
+    yield Candidate(hit.timing, goal, 0, "isolated_interval_recheck", tuple(evidence))
+
+
 def clock_history(rows, model):
     """Estimate persistent entry and OK errors without mixing title guesses."""
     if not rows or rows[-1].player.reference or rows[-1].player.device != "ns1-fr-en":

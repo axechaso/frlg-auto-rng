@@ -20,6 +20,8 @@ for tid in (0, 999, 65535):
 
 ### 标题表与偏帧判断
 
+当同一人物、设备、HOME 等待和完整按键参数连续得到一张目标卡和一张偏差较大的卡时，反查会检查是否只需按原参数复核一次。两次都必须有明确的 HOME 等待，卡号环形距离至少 4096。前一张卡应符合原帧，后一张卡应符合入口不动且间隔偏一帧。两张卡各自的模型联合权重都要达到 90%，固定标题与多标题估计要一致，最优解释的残差都不能超过 40。权重只用于筛选解释，不代表实际成功率。满足条件会给出 `isolated_interval_recheck`，下一张仍未中就退出这条规则，继续常规纠偏。仅在用户再次请求同一个 TID 时才会走到这一步，已经命中的自动任务仍在该轮结束。
+
 内置 [XORnado v1.0.1 的英文 Switch 标题 Seed 表](https://github.com/Xenon-Hacks/XORnado/tree/2676313a10a7c02af2e71bee87a5ba235e0803ee/seeds)，保留 [MIT 声明](../automation/tid_inverse/title_data/LICENSE)。离线查询 `python -m automation.tid_inverse.title_seeds firered 2CEE` 可列出该 Seed 的标题轮次、按键类型与设置。表中空项与 0000 分别处理，后期稀疏行和特殊 B 键不自动执行。当前实机采样锚点仅适用于 `ns1-fr-en` 的首轮 Mono / Help 路线，VB 1835 对应索引 110。使用其他设备时，候选中的 Seed 仅作初始假设，禁用这套偏帧推断。
 
 回填时对每条卡片分别检验标题前后一帧、进取名前后 15 帧及确认前后 40 帧。只访问有相应入口和出口数据的格点。两者都是相对于剧情的帧偏移，脚本末键等待的调整量取两者之差。借鉴[双时间点校准方法](https://github.com/Xenon-Hacks/XORnado/blob/v1.0.1/src/template.html#L807-L829)，本项目用独立实现的加权误差模型评估自己的 S/H、默认名、首字、换页及补键记录。权重仅用于排序，未经概率校准。输出 `last_card_fit` 保留前五种解释和候选总数，任何读卡推断都不会成为 `observed_seed`。
