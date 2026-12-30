@@ -154,6 +154,18 @@ def _controls(t, player, model, learned, home, probes):
 
 def _on_card(goal, player, rows, model, learned):
     seen = Counter(r.timing for r in rows)
+    # Two near cards for identical physical inputs should agree after the
+    # title-only correction. Do not resolve a conflict by proximity to goal.
+    titles = defaultdict(list)
+    for row in rows:
+        if abs(signed(row.actual-goal)) > 250:
+            continue
+        t = row.timing
+        try:
+            adj = seed_delta(t.f1, player.seeds[t.mode], player.gender, player.k)
+        except ValueError:
+            continue
+        titles[replace(t,mode="long"),row.home].append((row.actual-adj)%65536)
     for r in reversed(rows):
         t = r.timing
         error = signed(r.actual - goal)
@@ -170,6 +182,8 @@ def _on_card(goal, player, rows, model, learned):
         # A seed contrast changes just the title. Keep offsets and keys fixed.
         for mode, seed in player.seeds.items():
             if mode == t.mode:
+                continue
+            if len(set(titles[replace(t,mode="long"),r.home])) != 1:
                 continue
             try:
                 delta = (seed_delta(x, seed, player.gender, player.k)
@@ -316,13 +330,24 @@ def _realign_title(goal, player, rows, model):
     previous, last = rows[-2:]
     gap = abs(signed(last.actual-goal))
     if (last.timing.op != 32371 or previous.home != last.home
-            or not 32 < gap <= 250 or abs(signed(previous.actual-goal)) < 4096):
+            or not 32 < gap <= 1024 or abs(signed(previous.actual-goal)) < 4096):
+        return
+    # For a less decisive recovery require two clean, distinct earlier
+    # scripts on the same title button, device, identity and HOME timing.
+    anchors = {r.timing:r.source for r in rows[:-2]
+               if r.player == last.player and r.home == last.home
+               and r.timing.op == 32363 and r.timing.mode == last.timing.mode
+               and abs(signed(r.actual-goal)) <= 10}
+    if gap > 250 and len(anchors) < 2:
         return
     for c in _neighbor(goal, player, previous, model):
         if c.timing != last.timing or abs(c.error(goal)) > 15:
             continue
+        proof = (previous.source, last.source, gap, -8)
+        if gap > 250:
+            proof += (tuple(anchors.values()),)
         yield Candidate(replace(last.timing, op=32363), c.predicted, 2,
-                        "title_after_recovery_probe", (previous.source, last.source, gap, -8))
+                        "title_after_recovery_probe", proof)
 
 
 def _neutral_title_probe(goal, player, rows, model):
@@ -450,7 +475,11 @@ def search(goal, player, history=(), *, limit=6, model=None):
                                     "title_alignment_probe",(last.source,)))
     closest = []
     tried = {(r.timing.f1, r.timing.f2) for r in rows}
-    explore = not player.reference and len(rows) >= 4 and len(tried) <= 3
+    explore = not player.reference and len(rows) >= 4
+    # Do not keep adding borrowed controls to a stale miss while an exact
+    # untested neutral prediction is available at a new pair of endpoints.
+    stalled = (explore and len(tried) >= 2 and
+               not any(not c.error(target) for c in candidates.values()))
     for x, n, letter, mode, extra, raw, quality in bases(player, model):
         distance = abs(signed(raw - target))
         if distance > 36:
@@ -465,6 +494,9 @@ def search(goal, player, history=(), *, limit=6, model=None):
                 offer(c)
         cost = (12 + quality + (mode != "long") * 2 + extra * 1.25
                 + (t.letter != keyboard(player).first) * 0.25)
+        if stalled and not distance and (x, n) not in tried:
+            offer(Candidate(t, raw, 7 + (cost-12)/2, "fresh_neutral_probe",
+                            (len(rows), len(tried), quality)))
         for opt, shift, risk, evidence in _controls(t, player, model, learned,
                                                      rows[-1].home if rows else 0, False):
             value = (raw + shift) % 65536

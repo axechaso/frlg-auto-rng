@@ -5,7 +5,7 @@ from automation.tid_inverse.calibration import boxes, coarse, corrected_siblings
 from automation.tid_inverse.model import public_model
 from automation.tid_inverse.plan import describe
 from automation.tid_inverse.search import (effect_table, search, _measured_probe, _controls,
-                                          _realign_title, _neutral_title_probe, _retry_neutral_clock)
+                                          _realign_title, _neutral_title_probe, _retry_neutral_clock, _on_card)
 from automation.tid_inverse.timing import Player, Reading, Timing
 
 
@@ -133,6 +133,17 @@ class CardControls(unittest.TestCase):
         self.assertFalse(move(replace(second,home=1250)))
         self.assertFalse(move(replace(second,actual=target)))
         self.assertFalse(move(replace(second,timing=replace(a,begin=7,end=-7))))
+        distant = replace(second, actual=(target+501)%65536)
+        alt = replace(first, source="near", timing=replace(a,op=32363), actual=(target+5)%65536)
+        again = replace(alt,source="same")
+        independent = replace(again,source="different",timing=replace(again.timing,tail="-"))
+        def check_pair(x):
+            return list(_realign_title(target,player,[alt,x,first,distant],model))
+        self.assertFalse(move(distant))
+        self.assertFalse(check_pair(again))
+        self.assertFalse(check_pair(replace(independent,home=1250)))
+        self.assertFalse(check_pair(replace(independent,timing=replace(independent.timing,mode="long"))))
+        self.assertEqual(check_pair(independent)[0].evidence[-1], ("near","different"))
 
     def test_title_measurement_is_not_a_paired_hit(self):
         p = Player("Kr7", "male")
@@ -157,6 +168,39 @@ class CardControls(unittest.TestCase):
         self.assertFalse(list(_retry_neutral_clock(9,p,[r,wrong,replace(again,actual=30001)],model)))
         self.assertFalse(list(_retry_neutral_clock(9,p,[r,wrong,replace(again,actual=15)],model)))
         self.assertFalse(list(_retry_neutral_clock(9,p,[r,wrong,again,replace(again,source="four")],model)))
+
+    def test_do_not_choose_the_most_convenient_title_projection(self):
+        p = Player("Kr7", "male")
+        t = Timing(2734,435,103,"start",head="23/START/3",width=23,begin=4)
+        r = Reading(p,t,25,"one",1200)
+        other = Reading(p,replace(t,mode="short"),65529,"two",1200)
+        def long(rows):
+            return [c.predicted for c in _on_card(0,p,rows,public_model(),{})
+                    if c.origin=="title_contrast" and c.timing.mode=="long"]
+        self.assertEqual(long([r]), [9])
+        self.assertEqual(long([other]), [1])
+        self.assertFalse(long([r,other]))
+        self.assertFalse(long([other,r]))
+        self.assertEqual(long([r,replace(other,actual=1)]), [9])
+
+    def test_untried_neutral_after_stale_local_hypotheses(self):
+        p = Player("Rbdv","female")
+        t = Timing(2760,557,115,"long",1,op=32363)
+        rows = [Reading(p,t,38891,"first",1200),
+                Reading(p,replace(t,tail="23/START/3"),38893,"second",1200),
+                Reading(p,replace(t,head="24/START/3",end=4),38885,"third",1200),
+                Reading(p,replace(t,head="24/A/2",tail="23/START/3"),8729,"slipped",1200),
+                Reading(p,Timing(2736,610,115,"long",head="22/START/4",end=-7,op=32363),
+                        38862,"fourth",1200)]
+        # An untried, exact, unassisted route must not be permanently
+        # displaced by attempts forecast to miss at the original place.
+        options = search(38884,p,rows,limit=12)
+        for c in options:
+            if c.origin == "fresh_neutral_probe":
+                self.assertEqual(c.timing.neutral(),c.timing)
+                self.assertEqual(c.predicted,38884)
+                self.assertNotIn((c.timing.f1,c.timing.f2), [(2760,557),(2736,610)])
+        self.assertTrue(any(c.origin=="fresh_neutral_probe" for c in options))
 
     def test_wraparound_and_identity(self):
         t = replace(self.full, story=-3, end=-4)
